@@ -1,0 +1,80 @@
+# Changelog
+
+All notable changes to One DnD Character Sheet. Newest first.
+
+## 1.11.2 – 2026-12-01
+### Changed
+- **One "Export" button.** The Overview's *Export PDF* button is now **Export**, and it asks how you want to export the character sheet:
+  - **PDF**: for printing your character sheet on paper.
+  - **ZIP**: to export your character sheet into another Obsidian vault.
+- **The Overview card fills its box.** The portrait now stretches to the bottom of the card instead of leaving an empty strip. It's cropped, not squashed. The Export / Update Character Sheet / Level Up buttons sit at the bottom, level with the portrait.
+### Fixed
+- **Create Character wizard:** the *Import character (.zip)* row is centered, with a 10px gap to the tab buttons. Before, the button touched the tabs.
+
+## 1.11.1 – 2026-12-01
+### Changed
+- **The portrait goes along with a ZIP export**, unless it's still the default placeholder. On import, the sheet is pointed at the image's new location, so the portrait shows right away.
+- **Export window hint** under the Items / Spells checkboxes: *"Use only if the character has items or spells that are not in the vault of the receiver."*
+### Fixed
+- The export window's **Character** list showed story notes (notes with a Character Tracker) as if they were characters. Now it lists real characters only.
+
+## 1.11.0 – 2026-12-01
+### Added
+- **Export / import a character as a .zip**, to move a sheet between vaults.
+  - The export holds the character note, its data folder and its images. Optionally it also holds the item notes from its inventory and the spell notes from its spell list.
+  - Importing files everything into the folders set in the plugin's settings and fixes the links.
+  - Ways in: the *Export character (zip)* command, Settings → *Export and import characters*, and an *Import character (.zip)* button in the Create Character wizard.
+- **Homebrew class features.** The Add / Edit Homebrew Class window has a **Class Features** section: each feature has the level it's gained, a name, a description and an optional mechanic. Level Up and Create Character offer them like a built-in class's features.
+- **Homebrew spell notes.** Homebrew Content → Spells → *+ Create Homebrew Spell Note* creates a real spell note. It's filed by level under the new *Spell library folder* setting.
+- **Uses equal to an ability modifier** for homebrew mechanics (Limited-use resource, and limited "Grants an action"). For example, Flash of Genius = INT modifier, minimum 1.
+### Changed
+- **Atlas VTT spells match the sheet's Spells tab:**
+  - "+ spellcasting ability modifier" in a spell's effect becomes the real number;
+  - spells with an upcast also appear at each higher slot level, with the effect worked out for that level;
+  - casting times are short (1A / 1BA / 1R).
+
+## 1.10.1 – 2026-11-20
+### Added
+- **Max Uses that follow your character.** A feature's Max Uses can now be:
+  - a fixed number;
+  - Proficiency Bonus;
+  - an ability modifier (minimum 1);
+  - character level;
+  - level × N.
+
+  The number updates by itself when you level up or change ability scores, even a score edited by hand. If the feature also has an Actions-tab row, that row updates too.
+- Automatic rules for **Lucky** (PB, Long Rest), **Bardic Inspiration** (CHA modifier; Short Rest from Bard 5), **Favored Enemy**, **Breath Weapon**, **Healing Hands** (PB) and **Lay on Hands** (level × 5). The d8 / d10 / d12 Bardic Inspiration upgrades don't get their own uses.
+- A **"= PB"** / **"= CHA mod"** badge next to a feature's uses shows which rule it follows.
+### Notes
+- Existing characters switch to these rules the next time the sheet loads. Spent uses stay spent. Choosing **Fixed number** keeps your own value, and it's never changed automatically.
+- Homebrew features with a Proficiency Bonus or level rule now keep updating after you level up.
+
+## 1.10.0 – 2026-11-18
+### Added
+- **Compact character card**: the same compact layout characters have as Atlas VTT tokens, drawn by this plugin, so it works without Atlas and on mobile.
+  - It shows a header line, AC / Initiative / Speed / HP, ability scores with saves, and Actions, Spells, Skills, Features, Inventory, Defenses and Background tabs.
+  - Spell slots, limited uses, death saves and Heroic Inspiration are clickable and update the sheet.
+  - Use it anywhere with a ` ```onednd-compact``` ` block (put `[[Character Name]]` inside, or leave it empty in the character's own note).
+  - Roll for Initiative shows it in its side pane when you click a player character, if Atlas VTT isn't on.
+
+## 1.9.1 – 2026-11-18
+### Fixed
+- **Wood Elf walking speed is 35 ft.** It's applied in Create Character, Update Character Sheet and Level Up, never twice, and switching to another lineage takes it back off. (#1)
+- **Background ability bonuses apply in Manual mode.** Before, they only did with Standard Array or Point Buy. This covers built-in and homebrew backgrounds, and changing picks adjusts the scores instead of stacking. (#2)
+- **Narrow note panes** (e.g. 125% display scaling with a sidebar open). (#3)
+  - Skill names and saving-throw labels no longer get cut off or split mid-word.
+  - Character Details moves below Skills when there's no room.
+  - Button rows wrap onto a new line.
+  - The Overview portrait no longer covers the Export PDF button.
+
+## 1.9.0 – 2026-11-11
+### Added
+- **Atlas VTT support.** Every character gets an Atlas statblock, `<Name> (Atlas).md`, kept in sync with the sheet.
+  - It uses a compact one-column template with tabs: Actions, Spells, Skills, Features, Inventory, Defenses, Background.
+  - Spell slots, uses, death saves and Inspiration ticked in Atlas update the sheet.
+- **Unused character data cleanup.** A command and a Settings button find data folders no character uses any more and move them to `_Deleted` (nothing is deleted).
+### Fixed
+- Deleting a character sheet now removes its data folder more reliably.
+
+## Earlier versions
+See the [GitHub releases](https://github.com/Majsnic/OneDnD-Character-sheet/releases).
