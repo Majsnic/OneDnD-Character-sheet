@@ -4215,3 +4215,99 @@
   max-width: 13em;
   margin-right: 6px;
 }
+
+/* Export / import character */
+.wizard-import-row {
+	display: flex;
+	align-items: center;
+	justify-content: flex-end;
+	gap: 8px;
+	font-size: var(--font-ui-smaller);
+	color: var(--text-muted);
+}
+/* Create Character wizard: the import row sits in the dark band at the very
+   top of the modal (where the tab bar used to start), with a 10px gap down to
+   the tab buttons. The tab bar's own -20px top margin used to pull it up
+   underneath the import button, so the two touched. */
+.action-modal > .wizard-import-row {
+	justify-content: center;
+	margin: -20px -20px 0 -20px;
+	padding: 10px 20px 0 20px;
+	background: var(--dnd-bg, #14161d);
+	border-radius: 10px 10px 0 0;
+}
+.action-modal > .wizard-import-row + .wizard-topbar {
+	margin-top: 0;
+	padding-top: 10px;
+	border-radius: 0;
+}
+.dnd-export-check { display: flex; align-items: center; gap: 4px; margin: 4px 0; }
+.dnd-export-buttons { display: flex; gap: 8px; justify-content: flex-end; margin-top: 12px; }
+
+/* "Export" choice (PDF / ZIP) and the export window's hint line */
+.dnd-export-choices {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 8px 0 4px;
+}
+.dnd-export-choices .dnd-export-choice {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  height: auto;
+  padding: 10px 14px;
+  text-align: left;
+  white-space: normal;
+  cursor: pointer;
+}
+.dnd-export-choice-title {
+  font-weight: var(--font-bold);
+  font-size: 1.05em;
+}
+.dnd-export-choice-desc {
+  font-size: var(--font-ui-smaller);
+  color: var(--text-muted);
+}
+.dnd-export-choices .dnd-export-choice:hover .dnd-export-choice-title {
+  color: var(--text-accent);
+}
+.dnd-export-hint {
+  margin-top: 2px;
+  font-style: italic;
+}
+
+/* Overview card fills its whole box (v1.11.2): the card is stretched to the
+   height of the tallest card in its row (usually Hit Points), but its
+   content used to stay at its natural height, leaving an empty strip at
+   the bottom. Now the content grows with the card: the portrait stretches
+   down (cropped, not squashed) and the Export / Update Character Sheet /
+   Level Up buttons sit at the bottom, level with the portrait's bottom
+   edge. Desktop only - the phone layout stacks this card its own way. */
+@media (min-width: 701px) {
+  .dnd-sheet .callout[data-callout="charinfo"] {
+    display: flex;
+    flex-direction: column;
+  }
+  .dnd-sheet .callout[data-callout="charinfo"] > .callout-content {
+    flex: 1 1 auto;
+    display: flex;
+    flex-direction: column;
+  }
+  .dnd-sheet .callout[data-callout="charinfo"] > .callout-content > :has(.overview-flex-row),
+  .dnd-sheet .dnd-sheet-overview-tracker {
+    flex: 1 1 auto;
+    display: flex;
+    flex-direction: column;
+    margin-block-end: 0;
+  }
+  .dnd-sheet .dnd-sheet-overview-tracker > .overview-flex-row {
+    flex: 1 1 auto;
+  }
+  .dnd-sheet.dnd-sheet .dnd-sheet-overview-tracker .overview-btn-row {
+    margin-top: auto;
+    margin-bottom: 0;
+    padding-top: 12px;
+  }
+}

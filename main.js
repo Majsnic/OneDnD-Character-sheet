@@ -552,6 +552,13 @@ function buildHomebrewMechanicDefs() {
       if (mechanic.formula === "proficiency") { max = (ctx) => proficiencyBonusForLevel(ctx && ctx.level); formula = "pb"; }
       else if (mechanic.formula === "level") { max = (ctx) => Number(ctx && ctx.level) || 1; formula = "level"; }
       else if (mechanic.formula === "level_x") { max = (ctx) => (Number(ctx && ctx.level) || 1) * value; formula = `level_x:${value}`; }
+      else if (mechanic.formula === "mod") {
+        // "Equal to an ability modifier" (like Flash of Genius = Intelligence modifier, minimum 1) - the same
+        // mod:<ability> formula the built-in Bardic Inspiration etc. already use, so it follows score changes.
+        const abil = String(mechanic.ability || "INT").toLowerCase();
+        formula = `mod:${/^(str|dex|con|int|wis|cha)$/.test(abil) ? abil : "int"}`;
+        max = (ctx) => usesFormulaMax(formula, ctx);
+      }
       else max = () => value;
       resourceDefs[key] = { max, rest, pool: !!mechanic.pool, formula };
     } else if (mechanic.type === "statbonus") {
@@ -589,6 +596,11 @@ function buildHomebrewMechanicDefs() {
         if (mechanic.formula === "proficiency") max = (ctx) => proficiencyBonusForLevel(ctx && ctx.level);
         else if (mechanic.formula === "level") max = (ctx) => Number(ctx && ctx.level) || 1;
         else if (mechanic.formula === "level_x") max = (ctx) => (Number(ctx && ctx.level) || 1) * value;
+        else if (mechanic.formula === "mod") {
+          const abil = String(mechanic.ability || "INT").toLowerCase();
+          const modFormula = `mod:${/^(str|dex|con|int|wis|cha)$/.test(abil) ? abil : "int"}`;
+          max = (ctx) => usesFormulaMax(modFormula, ctx);
+        }
         else max = () => value;
       }
       // Damage that scales by character level (e.g. Path of the Wrathful
@@ -623,6 +635,9 @@ function buildHomebrewMechanicDefs() {
       };
     }
   };
+  for (const cls of HOMEBREW.classes) {
+    for (const feat of cls.features || []) registerMechanic(feat.name, feat.mechanic, feat.description);
+  }
   for (const sub of HOMEBREW.subclasses) {
     for (const feat of sub.features || []) registerMechanic(feat.name, feat.mechanic, feat.description);
   }
@@ -1202,6 +1217,23 @@ function getHomebrewSubclassLevelFeatures(className, subclassName) {
 }
 
 
+// Same idea for a homebrew CLASS (see the Homebrew Content > Classes wizard):
+// returns { level: [{name, description}] } from classes[i].features, so Level
+// Up and Create Character can offer them the way they offer a built-in
+// class's CLASS_LEVEL_FEATURES.
+function getHomebrewClassLevelFeatures(className) {
+  const hb = HOMEBREW.classes.find((c) => c.name === className);
+  if (!hb || !Array.isArray(hb.features)) return {};
+  const byLevel = {};
+  for (const feat of hb.features) {
+    if (!feat || !String(feat.name || "").trim()) continue;
+    const lvl = Math.max(1, Math.min(20, Number(feat.level) || 1));
+    if (!byLevel[lvl]) byLevel[lvl] = [];
+    byLevel[lvl].push({ name: feat.name, description: feat.description || "" });
+  }
+  return byLevel;
+}
+
 // Where the ribbon "New Character" button looks for a body template to
 // clone, and where new character notes are created if that file can't be
 // found.
@@ -1221,6 +1253,8 @@ const MECHANICAL_BODY_END_MARKER = "\n# Backstory";
 // to the bottom of every newly-created character note.
 const DEFAULT_SETTINGS = {
   newCharacterFolder: "Kompendium",
+  // Where "Export character" saves its .zip files (inside the vault; a copy can also be downloaded).
+  exportFolder: "Character Exports",
   // Where Homebrew Content > Items' "+ Create Homebrew Item Note" wizard
   // creates new item notes (see openHomebrewItemWizard/
   // createHomebrewItemNote) - a real vault note per item, not plugin
@@ -1259,6 +1293,11 @@ const DEFAULT_SETTINGS = {
   // convention (one flat folder for every homebrew creature regardless of
   // type - Type still gets recorded in frontmatter/tags for filtering).
   monsterLibraryFolder: "",
+  // Where Homebrew Content > Spells' "+ Create Homebrew Spell Note" wizard files
+  // new spell notes (see openHomebrewSpellWizard/createHomebrewSpellNote). Each
+  // spell level goes into its own subfolder under this one - an existing
+  // subfolder for that level (e.g. "1st Level Spells", "Cantrips") is reused.
+  spellLibraryFolder: "",
   // Named PC rosters for the Character Tracker block (see CharacterTracker/
   // getAllPlayerNotes/resolveCharacterTrackerRoster below) - set up once in
   // Settings > Party Groups, then pick a group by name in any
@@ -3261,7 +3300,7 @@ async function applyActionGrantSideEffect(app, mainFile, def, featName, level) {
       const prev = existing.find((a) => a && a.source === "feature" && a.source_id === featKey);
       const prevUsed = (prev && prev.used) || 0;
       const kept = existing.filter((a) => !(a && a.source === "feature" && a.source_id === featKey));
-      const max = def.max ? (Number(def.max({ level })) || 0) : 0;
+      const max = def.max ? (Number(def.max(usesFormulaCtx(app, mainFile, level))) || 0) : 0;
       kept.push({
         name: featName,
         type: def.actionType,
@@ -8982,6 +9021,9 @@ function guessFeatureCategory(name) {
   for (const sub of HOMEBREW.subclasses) {
     if ((sub.features || []).some((feat) => matches(feat.name))) return "Class Feature";
   }
+  for (const cls of HOMEBREW.classes) {
+    if ((cls.features || []).some((feat) => matches(feat.name))) return "Class Feature";
+  }
   return "Other";
 }
 
@@ -10781,6 +10823,14 @@ function collectFeaturesUpToLevel(className, subclassName, maxLevel) {
       const lvl = Number(lvlStr);
       if (lvl > maxLevel || subclassHandledLevels.has(lvl)) continue;
       for (const sf of homebrewSubclassLevels[lvl]) result.push({ name: sf.name, description: sf.description });
+    }
+  }
+  // Features defined on the homebrew class itself (see getHomebrewClassLevelFeatures).
+  const homebrewClassLevels = getHomebrewClassLevelFeatures(className);
+  for (const lvlStr of Object.keys(homebrewClassLevels).sort((a, b) => Number(a) - Number(b))) {
+    if (Number(lvlStr) > maxLevel) continue;
+    for (const cf of homebrewClassLevels[lvlStr]) {
+      if (!result.some((r) => r.name === cf.name)) result.push({ name: cf.name, description: cf.description });
     }
   }
   return result;
@@ -14258,8 +14308,18 @@ class OverviewTracker extends MarkdownRenderChild {
 
     // Placed first in the row (i.e. before Update Character Sheet), per
     // request - see exportCharacterPdf() below.
-    const exportPdfBtn = overviewBtnRow.createEl("button", { cls: "action-btn-update", text: "Export PDF" });
-    exportPdfBtn.onclick = () => this.exportCharacterPdf();
+    // "Export" asks how: PDF (print) or ZIP (move to another vault) - see
+    // ExportChoiceModal.
+    const exportBtn = overviewBtnRow.createEl("button", { cls: "action-btn-update", text: "Export" });
+    exportBtn.onclick = () => {
+      new ExportChoiceModal(this.app, {
+        pdf: () => this.exportCharacterPdf(),
+        zip: () => {
+          const plugin = this.app.plugins.plugins["onednd-character-sheet"];
+          if (plugin && typeof plugin.openExportCharacter === "function") plugin.openExportCharacter(file);
+        },
+      }).open();
+    };
 
     const updateBtn = overviewBtnRow.createEl("button", { cls: "action-btn-update", text: "Update Character Sheet" });
     updateBtn.onclick = () => this.openCharSheetModal();
@@ -14873,7 +14933,12 @@ class OverviewTracker extends MarkdownRenderChild {
       if (!builtInSubclassData && homebrewFeaturesAtLevel && homebrewFeaturesAtLevel.length && !subclassDataUsed) {
         for (const sf of homebrewFeaturesAtLevel) addFeatureRow(sf.name, sf.description, { editable: false });
       }
-      if (!(known && known.length) && !(homebrewFeaturesAtLevel && homebrewFeaturesAtLevel.length)) {
+      // Features defined on a homebrew class itself (Homebrew Content > Classes).
+      const homebrewClassFeaturesAtLevel = getHomebrewClassLevelFeatures(className)[newLevel];
+      if (homebrewClassFeaturesAtLevel && homebrewClassFeaturesAtLevel.length) {
+        for (const cf of homebrewClassFeaturesAtLevel) addFeatureRow(cf.name, cf.description, { editable: false });
+      }
+      if (!(known && known.length) && !(homebrewFeaturesAtLevel && homebrewFeaturesAtLevel.length) && !(homebrewClassFeaturesAtLevel && homebrewClassFeaturesAtLevel.length)) {
         featureNote.textContent = "No built-in entry for this level - add anything new manually below, or leave empty:";
         addFeatureRow("", "", { editable: true });
       }
@@ -16888,6 +16953,7 @@ function renderMechanicEditor(parentEl, holder) {
       ["proficiency", "Equal to Proficiency Bonus"],
       ["level", "Equal to Character Level"],
       ["level_x", "Character Level × a number"],
+      ["mod", "Equal to an ability modifier"],
     ];
     for (const [val, label] of FORMULA_OPTS) {
       const opt = formulaSelect.createEl("option", { text: label });
@@ -16896,8 +16962,13 @@ function renderMechanicEditor(parentEl, holder) {
     formulaSelect.value = m.formula || "fixed";
     const valueInput = formulaRow.createEl("input", { type: "text", cls: "action-modal-narrow" });
     valueInput.value = String(m.value ?? 1);
+    const abilitySelect = formulaRow.createEl("select");
+    for (const k of ["STR", "DEX", "CON", "INT", "WIS", "CHA"]) { const o = abilitySelect.createEl("option", { text: k }); o.value = k; }
+    abilitySelect.value = m.ability || "INT";
+    abilitySelect.onchange = () => { m.ability = abilitySelect.value; };
     const syncValueVisibility = () => {
-      valueInput.style.display = formulaSelect.value === "proficiency" || formulaSelect.value === "level" ? "none" : "";
+      valueInput.style.display = formulaSelect.value === "proficiency" || formulaSelect.value === "level" || formulaSelect.value === "mod" ? "none" : "";
+      abilitySelect.style.display = formulaSelect.value === "mod" ? "" : "none";
     };
     syncValueVisibility();
     formulaSelect.onchange = () => { m.formula = formulaSelect.value; syncValueVisibility(); };
@@ -17212,6 +17283,7 @@ function renderMechanicEditor(parentEl, holder) {
         ["proficiency", "Equal to Proficiency Bonus"],
         ["level", "Equal to Character Level"],
         ["level_x", "Character Level × a number"],
+        ["mod", "Equal to an ability modifier"],
       ];
       for (const [val, label] of FORMULA_OPTS2) {
         const opt = formulaSelect2.createEl("option", { text: label });
@@ -17220,8 +17292,13 @@ function renderMechanicEditor(parentEl, holder) {
       formulaSelect2.value = m.formula || "fixed";
       const valueInput2 = formulaRow.createEl("input", { type: "text", cls: "action-modal-narrow" });
       valueInput2.value = String(m.value ?? 1);
+      const abilitySelect2 = formulaRow.createEl("select");
+      for (const k of ["STR", "DEX", "CON", "INT", "WIS", "CHA"]) { const o = abilitySelect2.createEl("option", { text: k }); o.value = k; }
+      abilitySelect2.value = m.ability || "INT";
+      abilitySelect2.onchange = () => { m.ability = abilitySelect2.value; };
       const syncValueVisibility2 = () => {
-        valueInput2.style.display = formulaSelect2.value === "proficiency" || formulaSelect2.value === "level" ? "none" : "";
+        valueInput2.style.display = formulaSelect2.value === "proficiency" || formulaSelect2.value === "level" || formulaSelect2.value === "mod" ? "none" : "";
+        abilitySelect2.style.display = formulaSelect2.value === "mod" ? "" : "none";
       };
       syncValueVisibility2();
       formulaSelect2.onchange = () => { m.formula = formulaSelect2.value; syncValueVisibility2(); };
@@ -17332,7 +17409,7 @@ function renderBookField(modal, existing, bookOptions) {
 function openHomebrewClassWizard(existing, onSave, bookOptions) {
   const overlay = activeDocument.createElement("div");
   overlay.className = "action-modal-overlay";
-  const modal = overlay.createEl("div", { cls: "action-modal action-modal-homebrew" });
+  const modal = overlay.createEl("div", { cls: "action-modal action-modal-homebrew action-modal-wide" });
   modal.createEl("h3", { text: existing ? "Edit Homebrew Class" : "Add Homebrew Class" });
 
   const nameRow = modal.createEl("div", { cls: "action-modal-row" });
@@ -17367,6 +17444,58 @@ function openHomebrewClassWizard(existing, onSave, bookOptions) {
     text: "Used to calculate average HP gained per level (half the die rounded up, plus 1) - check your class's source material if you're not sure which die it uses.",
   });
 
+  // Class features: what the class gains at each level (Spellcasting at 1st,
+  // Extra Attack at 5th...), stored as classes[i].features - same shape as a
+  // subclass's features, and offered by Level Up / Create Character the same
+  // way (see getHomebrewClassLevelFeatures).
+  modal.createEl("h4", { text: "Class Features" });
+  modal.createEl("p", {
+    cls: "setting-item-description",
+    text:
+      "Features this class gains at each level (for example Spellcasting at 1st or Extra Attack at 5th). They are offered " +
+      "automatically in the Level Up and Create Character wizards, exactly like a built-in class's features are. " +
+      "Features that belong to a subclass go in that subclass's own wizard instead.",
+  });
+  const classFeaturesWrap = modal.createEl("div");
+  // Deep-cloned so Cancel doesn't leave partial edits on the real settings object.
+  const classFeatures = existing
+    ? (existing.features || []).map((f) => ({ ...f, mechanic: f.mechanic ? JSON.parse(JSON.stringify(f.mechanic)) : null }))
+    : [];
+  const renderClassFeatures = () => {
+    classFeaturesWrap.empty();
+    classFeatures.forEach((feat, idx) => {
+      const box = classFeaturesWrap.createEl("div", { cls: "homebrew-feature-box" });
+      const headerRow = box.createEl("div", { cls: "action-modal-row" });
+      headerRow.createEl("span", { cls: "action-modal-label", text: `Feature ${idx + 1} - Level Gained` });
+      const levelInput = headerRow.createEl("input", { type: "text", cls: "action-modal-narrow" });
+      levelInput.value = String(feat.level || 1);
+      levelInput.onchange = () => { feat.level = Math.max(1, Math.min(20, Number(levelInput.value) || 1)); };
+      const rmBtn = headerRow.createEl("button", { cls: "action-btn", text: "✕ Remove Feature" });
+      rmBtn.onclick = () => { classFeatures.splice(idx, 1); renderClassFeatures(); };
+
+      const nameRow2 = box.createEl("div", { cls: "action-modal-row" });
+      nameRow2.createEl("span", { cls: "action-modal-label", text: "Feature Name" });
+      const featNameInput = nameRow2.createEl("input", { type: "text" });
+      featNameInput.value = feat.name || "";
+      featNameInput.placeholder = "e.g. Flash of Genius";
+      featNameInput.onchange = () => { feat.name = featNameInput.value; };
+
+      const featDescBlock = box.createEl("div", { cls: "feature-desc-block" });
+      featDescBlock.createEl("span", { cls: "action-modal-label", text: "Description" });
+      const featDescInput = featDescBlock.createEl("textarea", { cls: "feature-desc-textarea" });
+      featDescInput.value = feat.description || "";
+      featDescInput.onchange = () => { feat.description = featDescInput.value; };
+
+      renderMechanicEditor(box, feat);
+    });
+  };
+  renderClassFeatures();
+  const addClassFeatBtn = modal.createEl("button", { cls: "action-btn-update", text: "+ Add Class Feature" });
+  addClassFeatBtn.onclick = () => {
+    classFeatures.push({ id: genId(), name: "", level: 1, description: "", mechanic: null });
+    renderClassFeatures();
+  };
+
   const errorEl = modal.createEl("div", { cls: "homebrew-wizard-error" });
   const btnRow = modal.createEl("div", { cls: "action-modal-btnrow" });
   const saveBtn = btnRow.createEl("button", { cls: "action-btn-update", text: "Save" });
@@ -17384,6 +17513,7 @@ function openHomebrewClassWizard(existing, onSave, bookOptions) {
       book: bookField.getValue(),
       description: descInput.value,
       hitDie: Number(dieSelect.value) || 8,
+      features: classFeatures.filter((f) => f.name && f.name.trim()).map((f) => ({ ...f, name: f.name.trim() })),
     });
     overlay.remove();
   };
@@ -18399,6 +18529,186 @@ ${statblock}
 `;
 }
 
+// ---- Homebrew spell notes ----
+const SPELL_SCHOOLS = ["Abjuration", "Conjuration", "Divination", "Enchantment", "Evocation", "Illusion", "Necromancy", "Transmutation"];
+function spellLevelOrdinal(n) {
+  return n === 1 ? "1st" : n === 2 ? "2nd" : n === 3 ? "3rd" : `${n}th`;
+}
+// Same note shape as the spell library the sheet already reads (frontmatter keys
+// "Spell level", "Casting Time", "Range / Area"... and a trailing #Spell tag).
+function buildHomebrewSpellNote(data) {
+  const level = Math.max(0, Math.min(9, Number(data.level) || 0));
+  const source = data.source || "Homebrew";
+  const category = level === 0 ? "Cantrips" : `${spellLevelOrdinal(level)} level`;
+  const comps = [];
+  const short = [];
+  if (data.verbal) { comps.push("  - Verbal"); short.push("V"); }
+  if (data.somatic) { comps.push("  - Somatic"); short.push("S"); }
+  if (data.material) { comps.push("  - Material"); short.push(data.materialText ? `M (${data.materialText})` : "M"); }
+  const lines = ["---", "tags:", "  - Homebrew", `source: ${yamlQuote(source)}`];
+  lines.push(`Spell level: ${level}`);
+  lines.push(`School type: ${data.school}`);
+  lines.push(`Casting Time: ${yamlQuote(data.castingTime)}`);
+  lines.push(comps.length ? "Components:" : "Components: []");
+  lines.push(...comps);
+  lines.push(`Concentration: ${data.concentration ? "true" : "false"}`);
+  lines.push(`Duration: ${yamlQuote(data.duration)}`);
+  lines.push(`Range / Area: ${yamlQuote(data.range)}`);
+  lines.push(`Attack / Save: ${yamlQuote(data.attackSave || "None")}`);
+  lines.push(`Damage / Effect: ${yamlQuote(data.effect || "Utility")}`);
+  lines.push(data.upscale ? `Upscale: ${yamlQuote(data.upscale)}` : "Upscale: ");
+  lines.push(`category: ${category}`, "---");
+  lines.push(level === 0 ? `_${data.school} Cantrip_` : `_Level ${level} ${data.school}_`, "");
+  lines.push(`- **Casting time:** ${data.castingTime}`);
+  lines.push(`- **Range:** ${data.range}`);
+  lines.push(`- **Components:** ${short.join(", ") || "None"}`);
+  lines.push(`- **Duration:** ${data.concentration && !/concentration/i.test(data.duration) ? "Concentration, " : ""}${data.duration}`);
+  lines.push(`- **Attack/Save**: ${data.attackSave || "None"}`);
+  lines.push(`- **Damage/Effect**: ${data.effect || "Utility"}`, "");
+  lines.push(String(data.description || "").trim(), "");
+  if (String(data.higher || "").trim()) {
+    lines.push(`**_${level === 0 ? "Cantrip Upgrade." : "Using a Higher-Level Spell Slot."}_** ${String(data.higher).trim()}`, "");
+  }
+  lines.push("#Spell", "");
+  return lines.join("\n");
+}
+
+// The "+ Create Homebrew Spell Note" wizard - same "creates a real vault note"
+// shape as the Item/Feat/Monster wizards; onDone receives the plain data.
+function openHomebrewSpellWizard(onDone) {
+  const overlay = activeDocument.createElement("div");
+  overlay.className = "action-modal-overlay";
+  const modal = overlay.createEl("div", { cls: "action-modal action-modal-homebrew action-modal-wide" });
+  modal.createEl("h3", { text: "Create Homebrew Spell Note" });
+  modal.createEl("p", {
+    cls: "setting-item-description",
+    text:
+      "Creates a real spell note in your vault, formatted and tagged like the rest of your spell library - the sheet's " +
+      "Spells tab can add it right away, and a spell that scales gets its upcast rows automatically.",
+  });
+  const row = (label) => {
+    const r = modal.createEl("div", { cls: "action-modal-row" });
+    r.createEl("span", { cls: "action-modal-label", text: label });
+    return r;
+  };
+
+  const nameInput = row("Name").createEl("input", { type: "text" });
+  nameInput.placeholder = "e.g. Frostbite Lance";
+
+  const levelSelect = row("Level").createEl("select");
+  for (let l = 0; l <= 9; l++) {
+    const opt = levelSelect.createEl("option", { text: l === 0 ? "Cantrip" : `${spellLevelOrdinal(l)} level` });
+    opt.value = String(l);
+  }
+  levelSelect.value = "1";
+
+  const schoolSelect = row("School").createEl("select");
+  for (const sc of SPELL_SCHOOLS) { const opt = schoolSelect.createEl("option", { text: sc }); opt.value = sc; }
+
+  const timeRow = row("Casting Time");
+  const timeSelect = timeRow.createEl("select");
+  const TIMES = ["Action", "Bonus Action", "Reaction", "1 Minute", "10 Minutes", "1 Hour", "Other"];
+  for (const t of TIMES) { const opt = timeSelect.createEl("option", { text: t }); opt.value = t; }
+  const timeOther = timeRow.createEl("input", { type: "text" });
+  timeOther.placeholder = "e.g. 8 hours, or Reaction, which you take when...";
+  timeOther.style.display = "none";
+  timeSelect.onchange = () => { timeOther.style.display = timeSelect.value === "Other" ? "" : "none"; };
+
+  const rangeInput = row("Range / Area").createEl("input", { type: "text" });
+  rangeInput.placeholder = "e.g. 60 feet, Self (15-foot cone), Touch";
+
+  const compRow = row("Components");
+  const mkCheck = (label) => {
+    const l = compRow.createEl("label", { cls: "checklist-item" });
+    const cb = l.createEl("input", { type: "checkbox" });
+    l.appendText(` ${label} `);
+    return cb;
+  };
+  const vCb = mkCheck("Verbal");
+  const sCb = mkCheck("Somatic");
+  const mCb = mkCheck("Material");
+  const matRow = row("Material (optional)");
+  const matInput = matRow.createEl("input", { type: "text" });
+  matInput.placeholder = "e.g. a sliver of ice, 50 gp";
+  matRow.style.display = "none";
+  mCb.onchange = () => { matRow.style.display = mCb.checked ? "" : "none"; };
+
+  const concRow = row("Concentration");
+  const concCb = concRow.createEl("input", { type: "checkbox" });
+
+  const durationInput = row("Duration").createEl("input", { type: "text" });
+  durationInput.value = "Instantaneous";
+  durationInput.placeholder = "e.g. Instantaneous, 1 minute, Up to 1 hour";
+
+  const hitSelect = row("Attack / Save").createEl("select");
+  for (const h of ["None", "Melee", "Ranged", "STR Save", "DEX Save", "CON Save", "INT Save", "WIS Save", "CHA Save"]) {
+    const opt = hitSelect.createEl("option", { text: h }); opt.value = h;
+  }
+
+  const effectRow = row("Damage / Effect");
+  const effectInput = effectRow.createEl("input", { type: "text" });
+  effectInput.placeholder = "e.g. 4d6 Cold, 2d4 Healing + Spellcasting ability modifier, or Buff";
+
+  const upRow = row("Upscale (optional)");
+  const upInput = upRow.createEl("input", { type: "text" });
+  upInput.placeholder = "e.g. + 1d6 - leave blank if it doesn't scale";
+  const upHint = modal.createEl("p", {
+    cls: "setting-item-description",
+    text: "For a leveled spell: \"+ 1d6\" adds a die per slot level above its own; \"+2 per slot level above\" adds a flat amount. The Spells tab then shows the spell again at each higher level you have slots for.",
+  });
+  levelSelect.onchange = () => {
+    if (levelSelect.value === "0" && !upInput.value) upInput.value = "When you reach level 5, 11 and 17";
+    else if (levelSelect.value !== "0" && upInput.value === "When you reach level 5, 11 and 17") upInput.value = "";
+  };
+
+  const descBlock = modal.createEl("div", { cls: "feature-desc-block" });
+  descBlock.createEl("span", { cls: "action-modal-label", text: "Description" });
+  const descInput = descBlock.createEl("textarea", { cls: "feature-desc-textarea" });
+  descInput.placeholder = "What the spell does, as you'd write it in the spell note.";
+
+  const highBlock = modal.createEl("div", { cls: "feature-desc-block" });
+  highBlock.createEl("span", { cls: "action-modal-label", text: "At higher levels (optional)" });
+  const highInput = highBlock.createEl("textarea", { cls: "feature-desc-textarea" });
+  highInput.placeholder = "e.g. The damage increases by 1d6 for each spell slot level above 2.";
+
+  const sourceInput = row("Source (optional)").createEl("input", { type: "text" });
+  sourceInput.placeholder = "e.g. Grizelda's Guide to Ghost Hunting - blank saves as \"Homebrew\"";
+
+  const errorEl = modal.createEl("div", { cls: "homebrew-wizard-error" });
+  const btnRow = modal.createEl("div", { cls: "action-modal-btnrow" });
+  const saveBtn = btnRow.createEl("button", { cls: "action-btn-update", text: "Create" });
+  const cancelBtn = btnRow.createEl("button", { text: "Cancel" });
+  cancelBtn.onclick = () => overlay.remove();
+  saveBtn.onclick = () => {
+    const name = nameInput.value.trim();
+    if (!name) { errorEl.setText("Please enter a name."); return; }
+    const castingTime = timeSelect.value === "Other" ? timeOther.value.trim() : timeSelect.value;
+    if (!castingTime) { errorEl.setText("Please enter the casting time."); return; }
+    if (!rangeInput.value.trim()) { errorEl.setText("Please enter a range (Self or Touch are fine)."); return; }
+    onDone({
+      name,
+      level: Number(levelSelect.value) || 0,
+      school: schoolSelect.value,
+      castingTime,
+      range: rangeInput.value.trim(),
+      verbal: vCb.checked,
+      somatic: sCb.checked,
+      material: mCb.checked,
+      materialText: matInput.value.trim(),
+      concentration: concCb.checked,
+      duration: durationInput.value.trim() || "Instantaneous",
+      attackSave: hitSelect.value,
+      effect: effectInput.value.trim(),
+      upscale: upInput.value.trim(),
+      description: descInput.value,
+      higher: highInput.value,
+      source: sourceInput.value.trim(),
+    });
+    overlay.remove();
+  };
+  activeDocument.body.appendChild(overlay);
+}
+
 // The "+ Create Homebrew Monster Note" wizard. Same "creates a real vault
 // note, no persisted settings list to edit afterward" shape as the Item/Feat
 // wizards above (once the note exists it's just a normal file, edited the
@@ -18779,6 +19089,582 @@ function openHomebrewBackgroundWizard(existing, allFeatNames, onSave, bookOption
   activeDocument.body.appendChild(overlay);
 }
 
+// ---- Export / import a character as a .zip (moves a sheet between vaults) ----
+// An export holds the character's note, its data folder (Abilities, Features, Actions,
+// Conditions, Defenses, Notes, Inventory, Spells), its images, and - when ticked - the item
+// notes in its inventory and the spell notes in its spell list. Importing puts each part into
+// the folders set in this plugin's settings and re-points the links to where the notes landed.
+
+const CHARACTER_EXPORT_FORMAT = "onednd-character-export";
+const CHARACTER_EXPORT_VERSION = 1;
+const CHARACTER_IMAGE_EXT = /^(png|jpe?g|webp|gif|svg|avif)$/i;
+
+// --- a small zip writer/reader (files are stored, not compressed; reading also handles deflate) ---
+const ZIP_CRC_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    t[n] = c >>> 0;
+  }
+  return t;
+})();
+
+function zipCrc32(bytes) {
+  let c = 0xffffffff;
+  for (let i = 0; i < bytes.length; i++) c = ZIP_CRC_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function zipBuild(entries) {
+  const enc = new TextEncoder();
+  const now = new Date();
+  const dosTime = ((now.getHours() << 11) | (now.getMinutes() << 5) | (now.getSeconds() >> 1)) & 0xffff;
+  const dosDate = ((((now.getFullYear() - 1980) << 9) | ((now.getMonth() + 1) << 5) | now.getDate())) & 0xffff;
+  const parts = [];
+  const central = [];
+  let offset = 0;
+  for (const e of entries) {
+    const name = enc.encode(e.name);
+    const data = e.data;
+    const crc = zipCrc32(data);
+    const lh = new DataView(new ArrayBuffer(30));
+    lh.setUint32(0, 0x04034b50, true);
+    lh.setUint16(4, 20, true);
+    lh.setUint16(6, 0x0800, true); // names are UTF-8
+    lh.setUint16(8, 0, true);
+    lh.setUint16(10, dosTime, true);
+    lh.setUint16(12, dosDate, true);
+    lh.setUint32(14, crc, true);
+    lh.setUint32(18, data.length, true);
+    lh.setUint32(22, data.length, true);
+    lh.setUint16(26, name.length, true);
+    lh.setUint16(28, 0, true);
+    parts.push(new Uint8Array(lh.buffer), name, data);
+    const ch = new DataView(new ArrayBuffer(46));
+    ch.setUint32(0, 0x02014b50, true);
+    ch.setUint16(4, 20, true);
+    ch.setUint16(6, 20, true);
+    ch.setUint16(8, 0x0800, true);
+    ch.setUint16(10, 0, true);
+    ch.setUint16(12, dosTime, true);
+    ch.setUint16(14, dosDate, true);
+    ch.setUint32(16, crc, true);
+    ch.setUint32(20, data.length, true);
+    ch.setUint32(24, data.length, true);
+    ch.setUint16(28, name.length, true);
+    ch.setUint32(42, offset, true);
+    central.push(new Uint8Array(ch.buffer), name);
+    offset += 30 + name.length + data.length;
+  }
+  const cdSize = central.reduce((n, p) => n + p.length, 0);
+  const end = new DataView(new ArrayBuffer(22));
+  end.setUint32(0, 0x06054b50, true);
+  end.setUint16(8, entries.length, true);
+  end.setUint16(10, entries.length, true);
+  end.setUint32(12, cdSize, true);
+  end.setUint32(16, offset, true);
+  const all = [...parts, ...central, new Uint8Array(end.buffer)];
+  const out = new Uint8Array(all.reduce((n, p) => n + p.length, 0));
+  let pos = 0;
+  for (const p of all) { out.set(p, pos); pos += p.length; }
+  return out;
+}
+
+async function zipRead(buffer) {
+  const u8 = new Uint8Array(buffer);
+  const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+  let eocd = -1;
+  for (let i = u8.length - 22; i >= Math.max(0, u8.length - 65557); i--) {
+    if (dv.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+  }
+  if (eocd < 0) throw new Error("This isn't a zip file.");
+  const count = dv.getUint16(eocd + 10, true);
+  let p = dv.getUint32(eocd + 16, true);
+  const dec = new TextDecoder();
+  const out = new Map();
+  for (let n = 0; n < count; n++) {
+    if (dv.getUint32(p, true) !== 0x02014b50) throw new Error("This zip file is damaged.");
+    const method = dv.getUint16(p + 10, true);
+    const csize = dv.getUint32(p + 20, true);
+    const nlen = dv.getUint16(p + 28, true);
+    const elen = dv.getUint16(p + 30, true);
+    const clen = dv.getUint16(p + 32, true);
+    const lho = dv.getUint32(p + 42, true);
+    const name = dec.decode(u8.subarray(p + 46, p + 46 + nlen));
+    p += 46 + nlen + elen + clen;
+    if (name.endsWith("/")) continue;
+    const start = lho + 30 + dv.getUint16(lho + 26, true) + dv.getUint16(lho + 28, true);
+    let data = u8.slice(start, start + csize);
+    if (method === 8) {
+      data = new Uint8Array(await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream("deflate-raw"))).arrayBuffer());
+    } else if (method !== 0) throw new Error(`This zip uses a compression method (${method}) that can't be read.`);
+    out.set(name, data);
+  }
+  return out;
+}
+
+// --- which notes are characters, and what a character links to ---
+// The default portrait every new sheet starts with ("player.png").
+function isPlaceholderPortrait(file) {
+  return !file || String(file.name || "").toLowerCase() === "player.png";
+}
+function characterNoteFiles(app) {
+  const out = [];
+  for (const f of app.vault.getMarkdownFiles()) {
+    if (f.path.startsWith(`${SHARED_FOLDER}/`)) continue;
+    const fm = (app.metadataCache.getFileCache(f) || {}).frontmatter;
+    if (!fm || fm.statblock === true) continue;
+    const cls = fm.cssclasses;
+    const isSheet = Array.isArray(cls) ? cls.includes("dnd-sheet") : cls === "dnd-sheet";
+    if (!isSheet && !fm.data_id) continue;
+    // Story notes with a Character Tracker / encounter block also get a
+    // data_id, but only a real character has an Abilities companion.
+    if (fm.data_id && !(app.vault.getAbstractFileByPath(`${SHARED_FOLDER}/${fm.data_id}/Abilities.md`) instanceof TFile)) continue;
+    out.push(f);
+  }
+  return out.sort((a, b) => a.basename.localeCompare(b.basename));
+}
+
+function characterLinkedFiles(app, mainFile) {
+  const items = new Map();
+  const spells = new Map();
+  const images = new Map();
+  const readFm = (kind) => {
+    const f = app.vault.getAbstractFileByPath(companionFilePath(app, mainFile, kind));
+    return f instanceof TFile ? ((app.metadataCache.getFileCache(f) || {}).frontmatter || {}) : {};
+  };
+  const resolve = (t) => (t ? app.metadataCache.getFirstLinkpathDest(t, mainFile.path) : null);
+  for (const it of readFm("Inventory").inventory_list || []) {
+    const t = it && it.item_link ? String(it.item_link).replace(/^!?\[\[|\]\]$/g, "").split("|")[0].split("#")[0].trim() : "";
+    const f = resolve(t);
+    if (f && f.extension === "md") items.set(f.path, f);
+  }
+  for (const l of readFm("Spells").spells || []) {
+    const f = resolve(atlasLinkTarget(l));
+    if (f && f.extension === "md") spells.set(f.path, f);
+  }
+  const cache = app.metadataCache.getFileCache(mainFile) || {};
+  for (const ref of [...(cache.embeds || []), ...(cache.frontmatterLinks || []), ...(cache.links || [])]) {
+    const f = resolve(String(ref.link || "").split("|")[0].split("#")[0].trim());
+    if (f && CHARACTER_IMAGE_EXT.test(f.extension)) images.set(f.path, f);
+  }
+  // The portrait (frontmatter `cover`, a plain path, so not a link Obsidian
+  // tracks) always goes along - unless it's still the default placeholder.
+  let cover = null;
+  const coverRaw = String((cache.frontmatter || {}).cover || "").replace(/^!?\[\[|\]\]$/g, "").split("|")[0].trim();
+  if (coverRaw) {
+    const f = app.vault.getAbstractFileByPath(coverRaw) || resolve(coverRaw);
+    if (f instanceof TFile && CHARACTER_IMAGE_EXT.test(f.extension) && !isPlaceholderPortrait(f)) {
+      cover = f;
+      images.set(f.path, f);
+    }
+  }
+  return { items: [...items.values()], spells: [...spells.values()], images: [...images.values()], cover };
+}
+
+// --- export ---
+async function buildCharacterExport(app, mainFile, opts, pluginVersion) {
+  const enc = new TextEncoder();
+  const entries = [];
+  const used = new Set();
+  const addUnique = (dir, name, data) => {
+    let zipName = `${dir}/${name}`;
+    let n = 2;
+    while (used.has(zipName)) zipName = `${dir}/${n++}-${name}`;
+    used.add(zipName);
+    entries.push({ name: zipName, data });
+    return zipName;
+  };
+  const manifest = {
+    format: CHARACTER_EXPORT_FORMAT,
+    version: CHARACTER_EXPORT_VERSION,
+    plugin: pluginVersion || "",
+    exportedAt: new Date().toISOString(),
+    name: mainFile.basename,
+    options: { items: !!opts.items, spells: !!opts.spells },
+    dataId: getDataFolderId(app, mainFile) || "",
+    main: { zip: "", file: mainFile.name, originalPath: mainFile.path },
+    data: [],
+    images: [],
+    items: [],
+    spells: [],
+  };
+  manifest.main.zip = addUnique("character", mainFile.name, enc.encode(await app.vault.read(mainFile)));
+  const folderId = manifest.dataId || mainFile.basename;
+  const folder = app.vault.getAbstractFileByPath(`${SHARED_FOLDER}/${folderId}`);
+  if (folder && Array.isArray(folder.children)) {
+    for (const child of folder.children) {
+      if (!(child instanceof TFile) || child.extension !== "md") continue;
+      manifest.data.push({ zip: addUnique("data", child.name, enc.encode(await app.vault.read(child))), file: child.name });
+    }
+  }
+  const linked = characterLinkedFiles(app, mainFile);
+  for (const f of linked.images) {
+    const img = { zip: addUnique("images", f.name, new Uint8Array(await app.vault.readBinary(f))), file: f.name };
+    if (linked.cover && f.path === linked.cover.path) img.cover = true;
+    manifest.images.push(img);
+  }
+  const addNotes = async (files, dir, list) => {
+    for (const f of files) {
+      list.push({
+        zip: addUnique(dir, f.name, enc.encode(await app.vault.read(f))),
+        name: f.basename,
+        folder: f.parent && f.parent.name ? f.parent.name : "",
+        originalPath: f.path.replace(/\.md$/, ""),
+      });
+    }
+  };
+  if (opts.items) await addNotes(linked.items, "items", manifest.items);
+  if (opts.spells) await addNotes(linked.spells, "spells", manifest.spells);
+  entries.unshift({ name: "manifest.json", data: enc.encode(JSON.stringify(manifest, null, 2)) });
+  return { bytes: zipBuild(entries), manifest, counts: { data: manifest.data.length, images: manifest.images.length, items: manifest.items.length, spells: manifest.spells.length } };
+}
+
+// --- import ---
+async function ensureVaultFolder(app, path) {
+  let built = "";
+  for (const seg of String(path || "").split("/").filter(Boolean)) {
+    built = built ? `${built}/${seg}` : seg;
+    if (!app.vault.getAbstractFileByPath(built)) {
+      try { await app.vault.createFolder(built); } catch (e) { /* may already exist */ }
+    }
+  }
+}
+
+function uniqueVaultPath(app, path) {
+  if (!app.vault.getAbstractFileByPath(path)) return path;
+  const m = path.match(/^(.*?)(\.[^./]+)?$/);
+  const base = m[1];
+  const ext = m[2] || "";
+  let n = 2;
+  while (app.vault.getAbstractFileByPath(`${base} (${n})${ext}`)) n++;
+  return `${base} (${n})${ext}`;
+}
+
+function setFrontmatterKey(text, key, value) {
+  const m = text.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+  const line = `${key}: ${value}`;
+  if (!m) return `---\n${line}\n---\n${text}`;
+  const nl = text.includes("\r\n") ? "\r\n" : "\n";
+  const re = new RegExp(`^${key}:.*$`, "m");
+  const fm = re.test(m[1]) ? m[1].replace(re, line) : `${m[1]}${nl}${line}`;
+  return `---${nl}${fm}${nl}---${text.slice(m[0].length)}`;
+}
+
+function libraryNoteIndex(app, folder) {
+  const idx = new Map();
+  const prefix = folder ? `${folder}/` : "";
+  for (const f of app.vault.getMarkdownFiles()) {
+    if (prefix && !f.path.startsWith(prefix)) continue;
+    const k = f.basename.toLowerCase();
+    if (!idx.has(k)) idx.set(k, f);
+  }
+  return idx;
+}
+
+async function planCharacterImport(app, settings, entries) {
+  const raw = entries.get("manifest.json");
+  if (!raw) throw new Error("This zip has no manifest.json - it wasn't made by this plugin's Export.");
+  let mf;
+  try { mf = JSON.parse(new TextDecoder().decode(raw)); } catch (e) { throw new Error("The zip's manifest.json can't be read."); }
+  if (!mf || mf.format !== CHARACTER_EXPORT_FORMAT) throw new Error("This zip wasn't made by this plugin's Export.");
+  if ((mf.version || 0) > CHARACTER_EXPORT_VERSION) throw new Error("This export is from a newer version of the plugin. Update the plugin and try again.");
+  if (!entries.has(mf.main && mf.main.zip)) throw new Error("The character note is missing from this zip.");
+  const clean = (p) => String(p || "").replace(/^\/+|\/+$/g, "");
+  const plan = { mf, charFolder: clean(settings.newCharacterFolder), itemFolder: clean(settings.itemLibraryFolder), spellFolder: clean(settings.spellLibraryFolder), items: [], spells: [], images: [], warnings: [] };
+  const mainName = String(mf.main.file || `${mf.name}.md`).replace(/[\\/:*?"<>|]/g, "");
+  plan.mainPath = uniqueVaultPath(app, `${plan.charFolder ? `${plan.charFolder}/` : ""}${mainName}`);
+  plan.renamedMain = plan.mainPath !== `${plan.charFolder ? `${plan.charFolder}/` : ""}${mainName}`;
+  plan.dataFiles = (mf.data || []).filter((d) => entries.has(d.zip));
+  const planNotes = (list, folder, label) => {
+    const out = [];
+    const idx = folder ? libraryNoteIndex(app, folder) : null;
+    for (const n of list || []) {
+      if (!entries.has(n.zip)) continue;
+      if (!folder) { out.push({ ...n, status: "skip" }); continue; }
+      const hit = idx.get(String(n.name).toLowerCase());
+      if (hit) out.push({ ...n, status: "reuse", target: hit.path.replace(/\.md$/, "") });
+      else out.push({ ...n, status: "create", target: `${folder}/${n.folder ? `${n.folder}/` : ""}${n.name}` });
+    }
+    if (!folder && out.length) plan.warnings.push(`Set the ${label} in this plugin's settings to import the ${out.length} ${label === "Item library folder" ? "item" : "spell"} note(s) - they will be skipped for now.`);
+    return out;
+  };
+  plan.items = planNotes(mf.items, plan.itemFolder, "Item library folder");
+  plan.spells = planNotes(mf.spells, plan.spellFolder, "Spell library folder");
+  for (const img of mf.images || []) {
+    if (!entries.has(img.zip)) continue;
+    const existing = app.vault.getFiles().find((f) => f.name === img.file);
+    plan.images.push({ ...img, status: existing ? "reuse" : "create" });
+  }
+  return plan;
+}
+
+function rewriteWikilinks(text, resolver) {
+  return text.replace(/(\[\[)([^\]|#\n]+)/g, (m, open, target) => {
+    const r = resolver(target.trim());
+    return r ? open + r : m;
+  });
+}
+
+async function runCharacterImport(app, plan, entries, settings) {
+  const dec = new TextDecoder();
+  const enc = new TextEncoder();
+  const res = { created: { data: 0, images: 0, items: 0, spells: 0 }, reused: { images: 0, items: 0, spells: 0 }, skipped: { items: 0, spells: 0 }, unresolved: 0, mainFile: null };
+  // the notes (items, spells) first, so the links can be pointed at where they landed
+  const linkMap = new Map();
+  const writeNotes = async (list, kind) => {
+    for (const n of list) {
+      if (n.status === "skip") { res.skipped[kind]++; continue; }
+      if (n.status === "reuse") { res.reused[kind]++; linkMap.set(n.originalPath, n.target); continue; }
+      const path = uniqueVaultPath(app, `${n.target}.md`);
+      await ensureVaultFolder(app, path.split("/").slice(0, -1).join("/"));
+      await app.vault.create(path, dec.decode(entries.get(n.zip)));
+      linkMap.set(n.originalPath, path.replace(/\.md$/, ""));
+      res.created[kind]++;
+    }
+  };
+  await writeNotes(plan.items, "items");
+  await writeNotes(plan.spells, "spells");
+  let coverPath = null;
+  for (const img of plan.images) {
+    if (img.status === "reuse") {
+      res.reused.images++;
+      if (img.cover) {
+        const existing = app.vault.getFiles().find((f) => f.name === img.file);
+        if (existing) coverPath = existing.path;
+      }
+      continue;
+    }
+    let path = img.file;
+    try {
+      if (typeof app.fileManager.getAvailablePathForAttachment === "function") path = await app.fileManager.getAvailablePathForAttachment(img.file, plan.mainPath);
+    } catch (e) { path = img.file; }
+    await ensureVaultFolder(app, path.split("/").slice(0, -1).join("/"));
+    const bytes = entries.get(img.zip);
+    await app.vault.createBinary(path, bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
+    res.created.images++;
+    if (img.cover) coverPath = path;
+  }
+  // links in the inventory and spell lists: point them at the notes' new paths
+  const byBase = new Map();
+  for (const f of app.vault.getMarkdownFiles()) {
+    const k = f.basename.toLowerCase();
+    if (!byBase.has(k)) byBase.set(k, []);
+    byBase.get(k).push(f.path.replace(/\.md$/, ""));
+  }
+  const libs = [plan.itemFolder, plan.spellFolder].filter(Boolean);
+  const resolver = (target) => {
+    if (linkMap.has(target)) return linkMap.get(target);
+    if (app.vault.getAbstractFileByPath(`${target}.md`)) return null;
+    const hits = byBase.get(target.split("/").pop().toLowerCase()) || [];
+    const inLib = hits.filter((h) => libs.some((l) => h.startsWith(`${l}/`)));
+    const pick = inLib.length === 1 ? inLib[0] : hits.length === 1 ? hits[0] : null;
+    if (pick) return pick;
+    res.unresolved++;
+    return null;
+  };
+  // the character's data folder (its own id unless that's already taken here)
+  let id = String((plan.mf.dataId || "")).trim();
+  if (!id || app.vault.getAbstractFileByPath(`${SHARED_FOLDER}/${id}`)) {
+    do { id = generateDataFolderId(); } while (app.vault.getAbstractFileByPath(`${SHARED_FOLDER}/${id}`));
+  }
+  await ensureVaultFolder(app, `${SHARED_FOLDER}/${id}`);
+  for (const d of plan.dataFiles) {
+    let text = dec.decode(entries.get(d.zip));
+    if (/^(Inventory|Spells)\.md$/i.test(d.file)) text = rewriteWikilinks(text, resolver);
+    await app.vault.create(`${SHARED_FOLDER}/${id}/${d.file}`, text);
+    res.created.data++;
+  }
+  // the character's note last, pointing at its data folder
+  await ensureVaultFolder(app, plan.mainPath.split("/").slice(0, -1).join("/"));
+  let mainText = setFrontmatterKey(dec.decode(entries.get(plan.mf.main.zip)), "data_id", id);
+  // The portrait was saved somewhere new in this vault: point the sheet at it.
+  if (coverPath) mainText = setFrontmatterKey(mainText, "cover", JSON.stringify(coverPath));
+  const mainFile = await app.vault.create(plan.mainPath, mainText);
+  dataFolderIdByPath.set(mainFile.path, id);
+  res.mainFile = mainFile;
+  return res;
+}
+
+// ---- UI (Obsidian modals) ----
+// The Overview tab's "Export" button: pick PDF (printing) or ZIP (moving
+// the character to another vault).
+class ExportChoiceModal extends Modal {
+  constructor(app, handlers) {
+    super(app);
+    this.handlers = handlers || {};
+  }
+
+  onOpen() {
+    const { contentEl } = this;
+    contentEl.empty();
+    this.modalEl.addClass("dnd-export-choice-modal");
+    contentEl.createEl("h3", { text: "Export character" });
+    contentEl.createEl("p", { cls: "setting-item-description", text: "How do you want to export the character sheet?" });
+    const list = contentEl.createEl("div", { cls: "dnd-export-choices" });
+    const option = (title, desc, run) => {
+      const btn = list.createEl("button", { cls: "dnd-export-choice", attr: { type: "button" } });
+      btn.createEl("span", { cls: "dnd-export-choice-title", text: title });
+      btn.createEl("span", { cls: "dnd-export-choice-desc", text: desc });
+      btn.onclick = () => {
+        this.close();
+        if (run) run();
+      };
+    };
+    option("PDF", "For printing your character sheet on paper.", this.handlers.pdf);
+    option("ZIP", "To export your character sheet into another Obsidian vault.", this.handlers.zip);
+    const btns = contentEl.createEl("div", { cls: "dnd-export-buttons" });
+    btns.createEl("button", { text: "Cancel" }).onclick = () => this.close();
+  }
+
+  onClose() {
+    this.contentEl.empty();
+  }
+}
+
+class ExportCharacterModal extends Modal {
+  constructor(app, plugin, startFile) {
+    super(app);
+    this.plugin = plugin;
+    this.startFile = startFile || null;
+  }
+
+  onOpen() {
+    const { contentEl } = this;
+    contentEl.empty();
+    contentEl.createEl("h3", { text: "Export character" });
+    const chars = characterNoteFiles(this.app);
+    if (!chars.length) {
+      contentEl.createEl("p", { text: "No character sheets found in this vault." });
+      return;
+    }
+    contentEl.createEl("p", {
+      cls: "setting-item-description",
+      text: "Saves the character sheet, its data and its images as one .zip that you can import into another vault.",
+    });
+    let selected = this.startFile && chars.some((c) => c.path === this.startFile.path) ? this.startFile : chars[0];
+    const sel = new Setting(contentEl).setName("Character");
+    const dd = sel.controlEl.createEl("select");
+    for (const c of chars) { const o = dd.createEl("option", { text: c.basename }); o.value = c.path; }
+    dd.value = selected.path;
+
+    const mkCheck = (label) => {
+      const row = contentEl.createEl("label", { cls: "dnd-export-check" });
+      const cb = row.createEl("input", { type: "checkbox" });
+      const txt = row.createEl("span", { text: ` ${label}` });
+      return { cb, txt };
+    };
+    const itemsBox = mkCheck("");
+    const spellsBox = mkCheck("");
+    contentEl.createEl("p", {
+      cls: "setting-item-description dnd-export-hint",
+      text: "Use only if the character has items or spells that are not in the vault of the receiver.",
+    });
+    contentEl.createEl("p", {
+      cls: "setting-item-description",
+      text: "Ticked items and spells are saved into the zip as notes, so they can be imported into the other vault's item and spell library folders.",
+    });
+    const refresh = () => {
+      selected = chars.find((c) => c.path === dd.value) || chars[0];
+      const linked = characterLinkedFiles(this.app, selected);
+      itemsBox.txt.setText(` Items listed in the character sheet (${linked.items.length} found)`);
+      spellsBox.txt.setText(` Spells listed in the character sheet (${linked.spells.length} found)`);
+    };
+    dd.onchange = refresh;
+    refresh();
+
+    const status = contentEl.createEl("div", { cls: "setting-item-description" });
+    const btns = contentEl.createEl("div", { cls: "dnd-export-buttons" });
+    const exportBtn = btns.createEl("button", { text: "Export", cls: "mod-cta" });
+    const cancelBtn = btns.createEl("button", { text: "Cancel" });
+    cancelBtn.onclick = () => this.close();
+    exportBtn.onclick = async () => {
+      exportBtn.disabled = true;
+      status.setText("Exporting...");
+      try {
+        const out = await buildCharacterExport(this.app, selected, { items: itemsBox.cb.checked, spells: spellsBox.cb.checked }, this.plugin.manifest.version);
+        const folder = String(this.plugin.settings.exportFolder || "Character Exports").replace(/^\/+|\/+$/g, "");
+        await ensureVaultFolder(this.app, folder);
+        const safe = selected.basename.replace(/[\\/:*?"<>|]/g, "").trim() || "Character";
+        const path = uniqueVaultPath(this.app, `${folder}/${safe}.zip`);
+        const ab = out.bytes.buffer.slice(out.bytes.byteOffset, out.bytes.byteOffset + out.bytes.byteLength);
+        await this.app.vault.createBinary(path, ab);
+        this.showDone(path, out.counts, ab, `${safe}.zip`);
+      } catch (e) {
+        status.setText(`Export failed: ${e && e.message ? e.message : e}`);
+        exportBtn.disabled = false;
+      }
+    };
+  }
+
+  showDone(path, counts, ab, fileName) {
+    const { contentEl } = this;
+    contentEl.empty();
+    contentEl.createEl("h3", { text: "Character exported" });
+    contentEl.createEl("p", { text: `Saved to "${path}" in this vault.` });
+    contentEl.createEl("p", {
+      cls: "setting-item-description",
+      text: `Character sheet, ${counts.data} data file(s), ${counts.images} image(s), ${counts.items} item note(s), ${counts.spells} spell note(s).`,
+    });
+    const btns = contentEl.createEl("div", { cls: "dnd-export-buttons" });
+    const dl = btns.createEl("button", { text: "Download a copy", cls: "mod-cta" });
+    dl.onclick = () => {
+      const a = activeDocument.createElement("a");
+      a.href = URL.createObjectURL(new Blob([ab], { type: "application/zip" }));
+      a.download = fileName;
+      activeDocument.body.appendChild(a);
+      a.click();
+      setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+    };
+    btns.createEl("button", { text: "Close" }).onclick = () => this.close();
+  }
+
+  onClose() { this.contentEl.empty(); }
+}
+
+class ImportCharacterModal extends Modal {
+  constructor(app, plugin, plan, entries) {
+    super(app);
+    this.plugin = plugin;
+    this.plan = plan;
+    this.entries = entries;
+  }
+
+  onOpen() {
+    const { contentEl } = this;
+    const plan = this.plan;
+    contentEl.empty();
+    contentEl.createEl("h3", { text: `Import ${plan.mf.name || "character"}` });
+    const ul = contentEl.createEl("ul");
+    ul.createEl("li", { text: `Character sheet → ${plan.mainPath}${plan.renamedMain ? " (a note with that name already exists, so this one is renamed)" : ""}` });
+    ul.createEl("li", { text: `Character data (${plan.dataFiles.length} file(s)) → ${SHARED_FOLDER}/…` });
+    const count = (list, s) => list.filter((x) => x.status === s).length;
+    if (plan.images.length) ul.createEl("li", { text: `Images: ${count(plan.images, "create")} new, ${count(plan.images, "reuse")} already in this vault` });
+    if (plan.items.length) ul.createEl("li", { text: `Items: ${count(plan.items, "create")} new → ${plan.itemFolder || "(no folder set)"}, ${count(plan.items, "reuse")} already in the library, ${count(plan.items, "skip")} skipped` });
+    if (plan.spells.length) ul.createEl("li", { text: `Spells: ${count(plan.spells, "create")} new → ${plan.spellFolder || "(no folder set)"}, ${count(plan.spells, "reuse")} already in the library, ${count(plan.spells, "skip")} skipped` });
+    for (const w of plan.warnings) contentEl.createEl("p", { cls: "setting-item-description", text: w });
+    const btns = contentEl.createEl("div", { cls: "dnd-export-buttons" });
+    const go = btns.createEl("button", { text: "Import", cls: "mod-cta" });
+    btns.createEl("button", { text: "Cancel" }).onclick = () => this.close();
+    go.onclick = async () => {
+      go.disabled = true;
+      try {
+        const res = await runCharacterImport(this.app, plan, this.entries, this.plugin.settings);
+        this.close();
+        const parts = [`${res.created.items} item(s)`, `${res.created.spells} spell(s)`, `${res.created.images} image(s)`].join(", ");
+        new Notice(`Imported ${plan.mf.name || "character"}: new ${parts}.${res.unresolved ? ` ${res.unresolved} link(s) couldn't be matched to a note here.` : ""}`, 9000);
+        if (res.mainFile) await this.app.workspace.getLeaf(true).openFile(res.mainFile);
+      } catch (e) {
+        go.disabled = false;
+        new Notice(`Import failed: ${e && e.message ? e.message : e}`, 9000);
+      }
+    };
+  }
+
+  onClose() { this.contentEl.empty(); }
+}
+
 // Small modal used by the ribbon "New Character" button to ask for a
 // character name before creating the new note.
 // Settings tab: Settings > Community Plugins > D&D 2024 Character Sheet.
@@ -18871,6 +19757,23 @@ class Dnd2024SettingTab extends PluginSettingTab {
           .setValue(this.plugin.settings.monsterLibraryFolder)
           .onChange(async (value) => {
             this.plugin.settings.monsterLibraryFolder = value.replace(/\/+$/, "").trim();
+            await this.plugin.saveSettings();
+          });
+      });
+
+    new Setting(containerEl)
+      .setName("Spell library folder")
+      .setDesc(
+        'Where Homebrew Content > Spells\' "+ Create Homebrew Spell Note" wizard files new spell notes. Each spell level ' +
+          'goes into its own subfolder under this one - an existing subfolder for the level (like "1st Level Spells" or ' +
+          '"Cantrips") is reused, otherwise one is created.'
+      )
+      .addText((text) => {
+        text
+          .setPlaceholder("e.g. Dungeons & Dragons/03. Kniha kouzel")
+          .setValue(this.plugin.settings.spellLibraryFolder)
+          .onChange(async (value) => {
+            this.plugin.settings.spellLibraryFolder = value.replace(/\/+$/, "").trim();
             await this.plugin.saveSettings();
           });
       });
@@ -19038,6 +19941,35 @@ class Dnd2024SettingTab extends PluginSettingTab {
     });
 
     // ---- Import from D&D Beyond ----
+    containerEl.createEl("h3", { text: "Export and import characters" });
+    containerEl.createEl("p", {
+      cls: "setting-item-description",
+      text:
+        "Move a character to another vault as a single .zip: the character sheet, its data and images, and (if you tick them) " +
+        "the item and spell notes it lists. Importing puts each part into the folders set above - the New character folder, " +
+        "the Character data folder, and the Item and Spell library folders - and points the links at the notes' new places.",
+    });
+    new Setting(containerEl)
+      .setName("Export folder")
+      .setDesc("Where exported .zip files are saved, inside this vault.")
+      .addText((text) => {
+        text
+          .setPlaceholder("Character Exports")
+          .setValue(this.plugin.settings.exportFolder)
+          .onChange(async (value) => {
+            this.plugin.settings.exportFolder = value.replace(/\/+$/, "").trim();
+            await this.plugin.saveSettings();
+          });
+      });
+    new Setting(containerEl)
+      .setName("Export a character")
+      .setDesc("Pick a character and choose whether to include its items and spells.")
+      .addButton((btn) => btn.setButtonText("Export...").onClick(() => this.plugin.openExportCharacter()));
+    new Setting(containerEl)
+      .setName("Import a character")
+      .setDesc("Choose a .zip made by Export in another vault.")
+      .addButton((btn) => btn.setButtonText("Import...").onClick(() => this.plugin.importCharacterFromFile()));
+
     containerEl.createEl("h3", { text: "Import from D&D Beyond" });
     containerEl.createEl("p", {
       cls: "setting-item-description",
@@ -19229,7 +20161,7 @@ class Dnd2024SettingTab extends PluginSettingTab {
     this.plugin.settings.homebrewClasses.forEach((cls, index) => {
       new Setting(containerEl)
         .setName(cls.name || "(unnamed)")
-        .setDesc(`Hit Die: d${cls.hitDie || 8} · Book: ${getHomebrewBookLabel(cls)}`)
+        .setDesc(`Hit Die: d${cls.hitDie || 8} · Book: ${getHomebrewBookLabel(cls)}${(cls.features || []).length ? ` · ${(cls.features || []).length} feature${(cls.features || []).length === 1 ? "" : "s"}` : ""}`)
         .addExtraButton((btn) => {
           btn
             .setIcon("pencil")
@@ -19496,6 +20428,89 @@ class Dnd2024SettingTab extends PluginSettingTab {
       });
     });
 
+    // -- Items --
+    // Unlike Classes/Subclasses/Races/Ancestries/Features above, there's no
+    // persisted list here to edit afterward - each click creates a real
+    // vault note (via createHomebrewItemNote, on the plugin class) filed
+    // under settings.itemLibraryFolder (see that setting above), and from
+    // then on it's just a normal item note, edited the normal way.
+    containerEl.createEl("h4", { text: "Items" });
+    containerEl.createEl("p", {
+      cls: "setting-item-description",
+      text:
+        "Creates a real item note in your vault - formatted and tagged the same as the rest of your item library - " +
+        'filed into a rarity subfolder under the "Item library folder" path set above. Set that folder first if ' +
+        "you haven't already.",
+    });
+    new Setting(containerEl).addButton((btn) => {
+      btn.setButtonText("+ Create Homebrew Item Note").onClick(() => {
+        openHomebrewItemWizard(async (data) => {
+          await this.plugin.createHomebrewItemNote(data);
+        });
+      });
+    });
+
+    // -- Feats --
+    // Same "real vault note, no persisted list" shape as Items above, but
+    // bilingual (see buildHomebrewFeatNote) and filed by category (see
+    // FEAT_CATEGORIES) under settings.featLibraryFolder instead of by
+    // rarity.
+    containerEl.createEl("h4", { text: "Feats" });
+    containerEl.createEl("p", {
+      cls: "setting-item-description",
+      text:
+        "Creates a real bilingual feat note in your vault - formatted and tagged the same as the rest of your Rysy " +
+        '(Feats) library - filed into its category\'s subfolder under the "Feat library folder" path set above. ' +
+        "Set that folder first if you haven't already.",
+    });
+    new Setting(containerEl).addButton((btn) => {
+      btn.setButtonText("+ Create Homebrew Feat Note").onClick(() => {
+        openHomebrewFeatWizard(async (data) => {
+          await this.plugin.createHomebrewFeatNote(data);
+        });
+      });
+    });
+
+    // -- Monsters --
+    // Same "real vault note, no persisted list" shape as Items/Feats above,
+    // but filed flat (see createHomebrewMonsterNote) under
+    // settings.monsterLibraryFolder instead of by rarity/category - real
+    // homebrew monsters in this vault all live together in one bestiary
+    // folder regardless of type.
+    containerEl.createEl("h4", { text: "Monsters" });
+    containerEl.createEl("p", {
+      cls: "setting-item-description",
+      text:
+        "Creates a real monster note in your vault - frontmatter plus a statblock codeblock, formatted and " +
+        'tagged the same as the rest of your bestiary - filed into the "Monster library folder" path set above. ' +
+        "Set that folder first if you haven't already.",
+    });
+    new Setting(containerEl).addButton((btn) => {
+      btn.setButtonText("+ Create Homebrew Monster Note").onClick(() => {
+        openHomebrewMonsterWizard(async (data) => {
+          await this.plugin.createHomebrewMonsterNote(data);
+        });
+      });
+    });
+    // -- Spells --
+    // Same "real vault note, no persisted list" shape as Items/Feats/Monsters,
+    // filed into a per-level subfolder under settings.spellLibraryFolder.
+    containerEl.createEl("h4", { text: "Spells" });
+    containerEl.createEl("p", {
+      cls: "setting-item-description",
+      text:
+        "Creates a real spell note in your vault - formatted and tagged like the rest of your spell library - filed " +
+        'into its level\'s subfolder under the "Spell library folder" path set above. Set that folder first if you ' +
+        "haven't already.",
+    });
+    new Setting(containerEl).addButton((btn) => {
+      btn.setButtonText("+ Create Homebrew Spell Note").onClick(() => {
+        openHomebrewSpellWizard(async (data) => {
+          await this.plugin.createHomebrewSpellNote(data);
+        });
+      });
+    });
+
     // ---------------------------------------------------------------------
     // Official WotC Content - a second, parallel set of Classes/Subclasses/
     // Races/Ancestries/Backgrounds/Features lists (settings.nonSrdClasses
@@ -19534,7 +20549,7 @@ class Dnd2024SettingTab extends PluginSettingTab {
     this.plugin.settings.nonSrdClasses.forEach((cls, index) => {
       new Setting(containerEl)
         .setName(cls.name || "(unnamed)")
-        .setDesc(`Hit Die: d${cls.hitDie || 8} · Book: ${getHomebrewBookLabel(cls)}`)
+        .setDesc(`Hit Die: d${cls.hitDie || 8} · Book: ${getHomebrewBookLabel(cls)}${(cls.features || []).length ? ` · ${(cls.features || []).length} feature${(cls.features || []).length === 1 ? "" : "s"}` : ""}`)
         .addExtraButton((btn) => {
           btn
             .setIcon("pencil")
@@ -19756,70 +20771,6 @@ class Dnd2024SettingTab extends PluginSettingTab {
       });
     });
 
-    // -- Items --
-    // Unlike Classes/Subclasses/Races/Ancestries/Features above, there's no
-    // persisted list here to edit afterward - each click creates a real
-    // vault note (via createHomebrewItemNote, on the plugin class) filed
-    // under settings.itemLibraryFolder (see that setting above), and from
-    // then on it's just a normal item note, edited the normal way.
-    containerEl.createEl("h4", { text: "Items" });
-    containerEl.createEl("p", {
-      cls: "setting-item-description",
-      text:
-        "Creates a real item note in your vault - formatted and tagged the same as the rest of your item library - " +
-        'filed into a rarity subfolder under the "Item library folder" path set above. Set that folder first if ' +
-        "you haven't already.",
-    });
-    new Setting(containerEl).addButton((btn) => {
-      btn.setButtonText("+ Create Homebrew Item Note").onClick(() => {
-        openHomebrewItemWizard(async (data) => {
-          await this.plugin.createHomebrewItemNote(data);
-        });
-      });
-    });
-
-    // -- Feats --
-    // Same "real vault note, no persisted list" shape as Items above, but
-    // bilingual (see buildHomebrewFeatNote) and filed by category (see
-    // FEAT_CATEGORIES) under settings.featLibraryFolder instead of by
-    // rarity.
-    containerEl.createEl("h4", { text: "Feats" });
-    containerEl.createEl("p", {
-      cls: "setting-item-description",
-      text:
-        "Creates a real bilingual feat note in your vault - formatted and tagged the same as the rest of your Rysy " +
-        '(Feats) library - filed into its category\'s subfolder under the "Feat library folder" path set above. ' +
-        "Set that folder first if you haven't already.",
-    });
-    new Setting(containerEl).addButton((btn) => {
-      btn.setButtonText("+ Create Homebrew Feat Note").onClick(() => {
-        openHomebrewFeatWizard(async (data) => {
-          await this.plugin.createHomebrewFeatNote(data);
-        });
-      });
-    });
-
-    // -- Monsters --
-    // Same "real vault note, no persisted list" shape as Items/Feats above,
-    // but filed flat (see createHomebrewMonsterNote) under
-    // settings.monsterLibraryFolder instead of by rarity/category - real
-    // homebrew monsters in this vault all live together in one bestiary
-    // folder regardless of type.
-    containerEl.createEl("h4", { text: "Monsters" });
-    containerEl.createEl("p", {
-      cls: "setting-item-description",
-      text:
-        "Creates a real monster note in your vault - frontmatter plus a statblock codeblock, formatted and " +
-        'tagged the same as the rest of your bestiary - filed into the "Monster library folder" path set above. ' +
-        "Set that folder first if you haven't already.",
-    });
-    new Setting(containerEl).addButton((btn) => {
-      btn.setButtonText("+ Create Homebrew Monster Note").onClick(() => {
-        openHomebrewMonsterWizard(async (data) => {
-          await this.plugin.createHomebrewMonsterNote(data);
-        });
-      });
-    });
     } // end "if showing Homebrew Content" (see the mobile toggle above)
   }
 }
@@ -21268,6 +22219,30 @@ module.exports = class Dnd2024CharacterSheetPlugin extends Plugin {
     );
 
     this.addCommand({
+      id: "export-character",
+      name: "Export character (zip)",
+      callback: () => {
+        const active = this.app.workspace.getActiveFile();
+        this.openExportCharacter(active && characterNoteFiles(this.app).some((c) => c.path === active.path) ? active : null);
+      },
+    });
+    this.addCommand({
+      id: "import-character",
+      name: "Import character (zip)",
+      callback: () => this.importCharacterFromFile(),
+    });
+    this.registerEvent(
+      this.app.workspace.on("file-menu", (menu, file) => {
+        if (!(file instanceof TFile) || file.extension !== "md" || file.path.startsWith(`${SHARED_FOLDER}/`)) return;
+        const fm = (this.app.metadataCache.getFileCache(file) || {}).frontmatter;
+        if (!fm || fm.statblock === true) return;
+        const cls = fm.cssclasses;
+        if (!(Array.isArray(cls) ? cls.includes("dnd-sheet") : cls === "dnd-sheet") && !fm.data_id) return;
+        menu.addItem((item) => item.setTitle("Export character (zip)").setIcon("package").onClick(() => this.openExportCharacter(file)));
+      })
+    );
+
+    this.addCommand({
       id: "clean-up-unused-character-data",
       name: "Clean up unused character sheet data",
       callback: () => openUnusedCharacterDataCleanup(this.app),
@@ -21791,6 +22766,30 @@ module.exports = class Dnd2024CharacterSheetPlugin extends Plugin {
   // navigation. Pages 2 and 3's *contents* are still (re)built each time
   // Next is pressed into them, since they depend on Page 1's current
   // class/subclass/level choices.
+  // Export a character (see buildCharacterExport) - opens the picker with `startFile` selected.
+  openExportCharacter(startFile) {
+    new ExportCharacterModal(this.app, this, startFile).open();
+  }
+
+  // Import a character from a .zip chosen on disk - shows what will happen, then asks to go ahead.
+  importCharacterFromFile() {
+    const input = activeDocument.createElement("input");
+    input.type = "file";
+    input.accept = ".zip,application/zip";
+    input.addEventListener("change", async () => {
+      const f = input.files && input.files[0];
+      if (!f) return;
+      try {
+        const entries = await zipRead(await f.arrayBuffer());
+        const plan = await planCharacterImport(this.app, this.settings, entries);
+        new ImportCharacterModal(this.app, this, plan, entries).open();
+      } catch (e) {
+        new Notice(`Couldn't read that file: ${e && e.message ? e.message : e}`, 9000);
+      }
+    });
+    input.click();
+  }
+
   async openNewCharacterModal() {
     // Every #Feat note in the vault, read once up front before any DOM is
     // built - same "await first, build modal after" pattern the Level Up
@@ -21813,6 +22812,10 @@ module.exports = class Dnd2024CharacterSheetPlugin extends Plugin {
     // renderTabs/goToStep, right by the old setPageVisibility/renderNav)
     // since they need STEP_ELS/currentPage, which don't exist until every
     // page container below has been created.
+    const importRow = modal.createEl("div", { cls: "wizard-import-row" });
+    importRow.createEl("span", { text: "Have this character in another vault?" });
+    const importBtn = importRow.createEl("button", { text: "Import character (.zip)", attr: { type: "button" } });
+    importBtn.onclick = () => { overlay.remove(); this.importCharacterFromFile(); };
     const topbarEl = modal.createEl("div", { cls: "wizard-topbar" });
     const namebarEl = modal.createEl("div", { cls: "wizard-namebar" });
     const prevArrowBtn = namebarEl.createEl("button", { cls: "wizard-namebar-arrow", attr: { type: "button", "aria-label": "Previous step" } });
@@ -24751,6 +25754,58 @@ tags:
   // subfolder - real vault convention keeps all homebrew monsters together
   // in one "Homebrew Příšery"-style folder regardless of type, per
   // vault-map.md) using the monster's own name for the filename.
+  // Called from Homebrew Content > Spells' "+ Create Homebrew Spell Note"
+  // button - files the note into the subfolder for its level under
+  // settings.spellLibraryFolder (reusing an existing one like "1st Level
+  // Spells" or "Cantrips" when there is one).
+  async createHomebrewSpellNote(data) {
+    const libraryFolder = (this.settings && this.settings.spellLibraryFolder) || "";
+    if (!libraryFolder) {
+      new Notice('Set a "Spell library folder" in this plugin\'s settings first (Homebrew Content > Spells).');
+      return null;
+    }
+    const level = Math.max(0, Math.min(9, Number(data.level) || 0));
+    let builtPath = "";
+    for (const segment of libraryFolder.split("/").filter(Boolean)) {
+      builtPath = builtPath ? `${builtPath}/${segment}` : segment;
+      if (!this.app.vault.getAbstractFileByPath(builtPath)) {
+        try { await this.app.vault.createFolder(builtPath); } catch (e) { /* may already exist */ }
+      }
+    }
+    const root = this.app.vault.getAbstractFileByPath(libraryFolder);
+    let levelFolder = null;
+    if (root && Array.isArray(root.children)) {
+      const want = level === 0 ? /cantrip|trik/i : new RegExp(`(^|\\D)${spellLevelOrdinal(level)}\\b`, "i");
+      const match = root.children.find((c) => c instanceof TFolder && want.test(c.name));
+      if (match) levelFolder = match.path;
+    }
+    if (!levelFolder) levelFolder = `${libraryFolder}/${level === 0 ? "Cantrips" : `${spellLevelOrdinal(level)} Level`}`;
+    if (!this.app.vault.getAbstractFileByPath(levelFolder)) {
+      try { await this.app.vault.createFolder(levelFolder); } catch (e) { /* may already exist */ }
+    }
+
+    const safeBaseName = (data.name || "Homebrew Spell").replace(/[\\/:*?"<>|]/g, "").trim() || "Homebrew Spell";
+    let fileName = safeBaseName;
+    let filePath = `${levelFolder}/${fileName}.md`;
+    let counter = 2;
+    while (this.app.vault.getAbstractFileByPath(filePath)) {
+      fileName = `${safeBaseName} (${counter})`;
+      filePath = `${levelFolder}/${fileName}.md`;
+      counter++;
+    }
+    let newFile;
+    try {
+      newFile = await this.app.vault.create(filePath, buildHomebrewSpellNote(data));
+    } catch (e) {
+      new Notice(`Couldn't create spell note: ${e && e.message ? e.message : e}`);
+      return null;
+    }
+    const leaf = this.app.workspace.getLeaf(false);
+    await leaf.openFile(newFile);
+    new Notice(`Created homebrew spell: ${fileName}`);
+    return newFile;
+  }
+
   async createHomebrewMonsterNote(data) {
     const libraryFolder = (this.settings && this.settings.monsterLibraryFolder) || "";
     if (!libraryFolder) {
