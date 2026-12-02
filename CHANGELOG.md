@@ -2,6 +2,20 @@
 
 All notable changes to One DnD Character Sheet. Newest first.
 
+## 1.11.4 – 2026-12-02
+### Fixed
+- **Dragonborn:** the Draconic Ancestry dropdown shows each colour's damage type (*Black (Acid)*, *Red (Fire)*…). Before, it only appeared as a hover tooltip.
+- **Fighting Style: Defense** now adds +1 AC automatically while wearing armor. It's picked up from any Fighting Style choice, or from a feature or feat named *Defense*.
+- **+1 / +2 / +3 Shields** (and any item note with *item_category: Shield* but no *armor_category*) can now be equipped, and their AC bonus counts.
+### Changed
+- **Spell descriptions on the Atlas card.** Each spell on a character's Atlas statblock now carries its full description under its line, so players looking at the card through Atlas Online (who can't open vault notes) can read what it does.
+
+## 1.11.3 – 2026-12-01
+### Added
+- **Hero weapons work with Combat+ for Atlas VTT.** Each weapon and attack in a character's Atlas statblock now starts with the standard statblock sentence, e.g. *"Melee Attack Roll: +6, reach 5 ft. Hit: 1d8 + 3 Slashing damage."* Combat+ reads attacks from this wording, so heroes' weapons get its **Attack** button (roll, swing or arrow animation, damage window), like monsters' attacks do.
+  - Ranged weapons (bows, crossbows, slings…) get *Ranged Attack Roll … range 80/320 ft.*; thrown melee weapons (daggers, handaxes…) get *Melee or Ranged*; versatile weapons list the two-handed damage as well.
+  - Only weapons and attacks are changed. Spells were already picked up from their spell notes, and the character sheet itself looks the same as before.
+
 ## 1.11.2 – 2026-12-01
 ### Changed
 - **One "Export" button.** The Overview's *Export PDF* button is now **Export**, and it asks how you want to export the character sheet:

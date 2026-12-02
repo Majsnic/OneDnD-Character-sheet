@@ -2377,6 +2377,13 @@ const RACE_TRAIT_CHOICES = {
     count: 1,
     options: ["Black", "Blue", "Brass", "Bronze", "Copper", "Gold", "Green", "Red", "Silver", "White"],
     hint: "pick your dragon type",
+    // What each colour means, shown right in the dropdown (v1.11.4) - the
+    // describe text below only appeared as a hover tooltip.
+    labels: {
+      Black: "Black (Acid)", Blue: "Blue (Lightning)", Brass: "Brass (Fire)", Bronze: "Bronze (Lightning)",
+      Copper: "Copper (Acid)", Gold: "Gold (Fire)", Green: "Green (Poison)", Red: "Red (Fire)",
+      Silver: "Silver (Cold)", White: "White (Cold)",
+    },
     describe: {
       Black: "Acid damage, 5x30 ft. line breath weapon.",
       Blue: "Lightning damage, 5x30 ft. line breath weapon.",
@@ -2602,6 +2609,13 @@ function deriveSensesFromRace(raceName) {
 // Homebrew content gets the same treatment via HOMEBREW.ancestryChoiceDefs,
 // which (unlike HOMEBREW.choiceDefs) only contains entries built from the
 // homebrewAncestries list itself, not every homebrew "choice" mechanic.
+// The text a choice option shows in a dropdown: its `labels` entry when the
+// choice has one (Draconic Ancestry: "Red (Fire)"), else the option itself.
+// Only the shown text changes - the saved value stays the plain option.
+function choiceOptionLabel(def, option) {
+  return (def && def.labels && def.labels[option]) || option;
+}
+
 function resolveRaceSubChoice(limitedUses, opts) {
   const ancestryOnly = !!(opts && opts.ancestryOnly);
   for (const item of limitedUses || []) {
@@ -7076,7 +7090,7 @@ function formatSigned(n) {
 function itemNoteHasEquipEffect(fm) {
   if (!fm) return false;
   if (fm.item_category === "Weapon" && fm.damage_dice) return true;
-  if (fm.armor_category) return true;
+  if (itemArmorCategory(fm)) return true;
   if (Array.isArray(fm.powers) && fm.powers.length > 0) return true;
   return false;
 }
@@ -7487,11 +7501,40 @@ function computePowerAction(itemName, itemFm, power) {
   };
 }
 
-function computeArmorClassFromEquipped(equippedArmorFms, dexMod) {
+// An item note's armor category. A note with item_category "Shield" but no
+// armor_category of its own (e.g. "+1 Shield" / "+2 Shield" from the SRD
+// item set) still counts as a shield (v1.11.4) - before, it couldn't even
+// be equipped, so its AC never reached the sheet.
+function itemArmorCategory(fm) {
+  if (!fm) return null;
+  if (fm.armor_category) return String(fm.armor_category);
+  if (String(fm.item_category || "").trim().toLowerCase() === "shield") return "Shield";
+  return null;
+}
+
+// Fighting Style: Defense - +1 AC while wearing armor. Found as a chosen
+// option of any Fighting Style feature ("Fighting Style", "Additional
+// Fighting Style", "Fighting Style & Blade Flourish": "Chosen: Defense."),
+// or as a feature/feat of its own named "Defense" / "Fighting Style:
+// Defense" (2024 Fighting Style feats). "Unarmored Defense" doesn't count.
+function hasDefenseFightingStyle(limitedUses) {
+  for (const f of limitedUses || []) {
+    const name = String((f && f.name) || "").trim();
+    if (!name) continue;
+    if (/^(fighting style\s*[:\-\u2013]\s*)?defen[cs]e(\s*\((fighting style|feat)\))?$/i.test(name)) return true;
+    if (/fighting style/i.test(name)) {
+      const chosen = splitChosenSuffix(f.description || "").chosen || [];
+      if (chosen.some((c) => /^defen[cs]e$/i.test(String(c).trim()))) return true;
+    }
+  }
+  return false;
+}
+
+function computeArmorClassFromEquipped(equippedArmorFms, dexMod, opts) {
   const bodyArmors = equippedArmorFms.filter(
-    (fm) => fm.armor_category && fm.armor_category !== "Shield" && fm.armor_class_base != null
+    (fm) => itemArmorCategory(fm) && itemArmorCategory(fm) !== "Shield" && fm.armor_class_base != null
   );
-  const shields = equippedArmorFms.filter((fm) => fm.armor_category === "Shield");
+  const shields = equippedArmorFms.filter((fm) => itemArmorCategory(fm) === "Shield");
   if (bodyArmors.length === 0 && shields.length === 0) return null;
 
   let base = 10 + dexMod; // unarmored default - only matters if only a shield is equipped
@@ -7509,7 +7552,9 @@ function computeArmorClassFromEquipped(equippedArmorFms, dexMod) {
     (sum, fm) => sum + (fm.armor_class_bonus != null ? Number(fm.armor_class_bonus) : 2),
     0
   );
-  return base + shieldBonus;
+  // Fighting Style: Defense only applies while wearing (body) armor.
+  const defense = opts && opts.defense && bodyArmors.length > 0 ? 1 : 0;
+  return base + shieldBonus + defense;
 }
 
 // Shared by SpellsTracker (its own Modifier/Spell Attack/Save DC stat row)
@@ -7705,7 +7750,7 @@ async function resyncInventoryEffects(app, mainFile, overrideItems) {
         item_link: item.item_link,
       });
     }
-    if (itemFm.armor_category) equippedArmorFms.push(itemFm);
+    if (itemArmorCategory(itemFm)) equippedArmorFms.push(itemFm);
     if (Array.isArray(itemFm.powers)) {
       for (const power of itemFm.powers) {
         if (!power) continue;
@@ -7838,7 +7883,9 @@ async function resyncInventoryEffects(app, mainFile, overrideItems) {
   let unarmoredBase = 10 + dexMod;
   if (classNamesForAc.includes("Barbarian")) unarmoredBase = Math.max(unarmoredBase, 10 + dexMod + conMod);
   if (classNamesForAc.includes("Monk")) unarmoredBase = Math.max(unarmoredBase, 10 + dexMod + wisMod);
-  const newAC = computeArmorClassFromEquipped(equippedArmorFms, dexMod);
+  const newAC = computeArmorClassFromEquipped(equippedArmorFms, dexMod, {
+    defense: hasDefenseFightingStyle(featuresFm.limited_uses),
+  });
   await app.fileManager.processFrontMatter(mainFile, (fm) => {
     fm.armor_class = newAC != null ? newAC : unarmoredBase;
   });
@@ -12604,7 +12651,7 @@ function buildCharSheetFields(app, leftCol, rightCol, page, isCreate) {
     // makes whatever's picked here actually count on the Skills tab).
     raceSubChoiceSelect.title = sub.def.hint ? `${sub.traitName}: ${sub.def.hint}` : sub.traitName;
     for (const o of sub.def.options) {
-      const opt = raceSubChoiceSelect.createEl("option", { text: o });
+      const opt = raceSubChoiceSelect.createEl("option", { text: choiceOptionLabel(sub.def, o) });
       opt.value = o;
       if (o === keepValue) opt.selected = true;
     }
@@ -14856,7 +14903,7 @@ class OverviewTracker extends MarkdownRenderChild {
                 attr: { multiple: true, size: String(Math.min(options.length, 6)) },
               });
               for (const o of options) {
-                const opt = select.createEl("option", { text: o });
+                const opt = select.createEl("option", { text: choiceOptionLabel(choiceDef, o) });
                 opt.value = o;
                 if (describeMap && describeMap[o]) opt.title = describeMap[o];
               }
@@ -16254,7 +16301,7 @@ class OverviewTracker extends MarkdownRenderChild {
             });
             const priorSet = new Set(draft._chosen || []);
             for (const o of options) {
-              const opt = select.createEl("option", { text: o });
+              const opt = select.createEl("option", { text: choiceOptionLabel(choiceDef, o) });
               opt.value = o;
               if (priorSet.has(o)) opt.selected = true;
               if (describeMap && describeMap[o]) opt.title = describeMap[o];
@@ -20935,7 +20982,66 @@ function atlasCounter(entry) {
 // the sheet has already saved (main note + companion files) and the same
 // helpers the sheet's own trackers/PDF export use. Read-only: never creates
 // or modifies a companion file.
-function buildAtlasCharacterFrontmatter(app, mainFile) {
+// The statblock sentence for a weapon / attack action (v1.11.3), the way a
+// 2024 monster statblock words it: "Melee Attack Roll: +6, reach 5 ft.
+// Hit: 1d8 + 3 Slashing damage." Combat+ for Atlas VTT reads attacks from
+// exactly this wording, so with it a hero's weapons get its Attack button
+// (roll, swing / arrow animation, damage window) like a monster's do. Only
+// for actions with an attack bonus and damage; spells (cantrip rows) are
+// left alone - Combat+ already finds those by their spell notes. Returns
+// "" when there's nothing to say.
+const ATLAS_RANGED_WEAPON = /\b(bow|longbow|shortbow|crossbow|sling|blowgun|dart|musket|pistol|rifle|firearm|gun)s?\b/i;
+function atlasAttackSentence(a) {
+  if (!a || a.source === "spell-cantrip") return "";
+  const hit = atlasText(a.hit);
+  const bonus = /^[+\u2212\u2013-]?\s*\d+$/.test(hit) ? hit.replace(/\s+/g, "").replace(/^(\d)/, "+$1").replace(/^[\u2212\u2013]/, "-") : null;
+  if (!bonus) return "";
+  const rawDmg = atlasText(a.damage);
+  if (!rawDmg || /healing/i.test(rawDmg)) return "";
+  const TYPES = "acid|bludgeoning|cold|fire|force|lightning|necrotic|piercing|poison|psychic|radiant|slashing|thunder";
+  const typeOf = (t) => {
+    const m = new RegExp(`\\b(${TYPES})\\b`, "i").exec(t || "");
+    return m ? m[1].charAt(0).toUpperCase() + m[1].slice(1).toLowerCase() : "";
+  };
+  const baseType = typeOf(atlasText(a.damage_type));
+  // "1d6+3 / 1d8+3 Bludgeoning" = versatile (one hand / two hands).
+  const parts = rawDmg.split(/\s+\/\s+|\s+or\s+/i).map((p) => {
+    const dice = /(\d+d\d+(?:\s*[+\u2212\u2013-]\s*\d+)?|\d+)/i.exec(p);
+    return dice ? { dice: dice[1].replace(/\s*([+\u2212\u2013-])\s*/g, " $1 "), type: typeOf(p) || baseType } : null;
+  }).filter(Boolean);
+  if (!parts.length) return "";
+  // A type written only once ("1d6+3 / 1d8+3 Bludgeoning") counts for every option.
+  const anyType = (parts.find((p) => p.type) || {}).type || "";
+  for (const p of parts) if (!p.type) p.type = anyType;
+  const dmgText = (p) => `${p.dice}${p.type ? ` ${p.type}` : ""} damage`;
+  // Reach / range: "Melee", "", "5 ft.", "Touch", "Self" = melee; "80/320 ft."
+  // or "80 (320)" = ranged (or thrown, for a melee weapon); a single
+  // distance above 15 ft. = ranged.
+  const range = atlasText(a.range);
+  const pair = /(\d+)\s*(?:\/|\()\s*(\d+)/.exec(range);
+  const single = /^(?:reach\s*)?(\d+)\s*(?:ft\.?|feet)?$/i.exec(range);
+  const rangedWeapon = ATLAS_RANGED_WEAPON.test(atlasText(a.name));
+  let lead;
+  if (pair) {
+    lead = rangedWeapon
+      ? `Ranged Attack Roll: ${bonus}, range ${pair[1]}/${pair[2]} ft.`
+      : `Melee or Ranged Attack Roll: ${bonus}, reach 5 ft. or range ${pair[1]}/${pair[2]} ft.`;
+  } else if (single && Number(single[1]) > 15) {
+    lead = `Ranged Attack Roll: ${bonus}, range ${single[1]} ft.`;
+  } else if (rangedWeapon) {
+    lead = `Ranged Attack Roll: ${bonus}${single ? `, range ${single[1]} ft.` : "."}`;
+  } else {
+    lead = `Melee Attack Roll: ${bonus}, reach ${single ? single[1] : 5} ft.`;
+  }
+  if (!/\.$/.test(lead)) lead += ".";
+  let hitText = `Hit: ${dmgText(parts[0])}`;
+  if (parts[1]) hitText += `, or ${dmgText(parts[1])} if used with two hands`;
+  return `${lead} ${hitText}.`;
+}
+
+function buildAtlasCharacterFrontmatter(app, mainFile, opts) {
+  const combatText = !!(opts && opts.combatText);
+  const spellText = (opts && opts.spellText) || null;
   const fmOf = (file) => (file && (app.metadataCache.getFileCache(file) || {}).frontmatter) || {};
   const companion = (kind) => fmOf(app.vault.getAbstractFileByPath(companionFilePath(app, mainFile, kind)));
 
@@ -21085,6 +21191,10 @@ function buildAtlasCharacterFrontmatter(app, mainFile) {
     const uses = atlasUsesText(a);
     if (uses) entry.uses = uses;
     if (atlasText(a.description)) entry.desc = atlasText(a.description);
+    // The Atlas note only (not the compact card): lead with the statblock
+    // attack sentence so Combat+ for Atlas VTT gives the weapon an Attack button.
+    const sentence = combatText ? atlasAttackSentence(a) : "";
+    if (sentence) entry.desc = entry.desc ? `${sentence}\n\n${entry.desc}` : sentence;
     actionGroups[group].push(entry);
     const counter = atlasCounter(a);
     const usesKey = group === "bonus_actions" ? "bonus_action_uses" : group === "reactions" ? "reaction_uses" : "action_uses";
@@ -21153,6 +21263,11 @@ function buildAtlasCharacterFrontmatter(app, mainFile) {
       const label = isUpcast ? `${display} \u2191` : display;
       const entry = { name: spellFile ? `[[${spellFile.path.replace(/\.md$/, "")}|${label}]]` : label };
       entry.desc = atlasSpellLine(sfm, effectText, spellStats);
+      // The spell's own text under its line (v1.11.4), so players looking at the
+      // card through Atlas Online - who can't open vault notes - can read it.
+      // Only on the spell's own level, not on every upcast copy.
+      const fullText = !isUpcast && spellFile && spellText ? spellText.get(spellFile.path) : "";
+      if (fullText) entry.desc += `\n\n${fullText}`;
       return { sort: display.toLowerCase(), entry };
     };
     (spellsByLevel[lvl] = spellsByLevel[lvl] || []).push(make(atlasSubstMod(baseEffect, spellMod), false));
@@ -21199,8 +21314,63 @@ function buildAtlasCharacterFrontmatter(app, mainFile) {
   return out;
 }
 
-function buildAtlasCharacterNote(app, mainFile, prevFm) {
-  const fm = buildAtlasCharacterFrontmatter(app, mainFile);
+// A spell note's description as plain text for the Atlas card: the body
+// without its frontmatter, the "_Evocation Cantrip_" line, the property list
+// (Casting time, Range...), the #Spell tag, callouts (translations etc.),
+// code blocks and embeds. Wikilinks become their plain text, since a player
+// on Atlas Online can't open vault notes anyway.
+function atlasSpellDescription(text) {
+  const body = String(text || "").replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, "");
+  const out = [];
+  let fence = false;
+  for (const raw of body.split(/\r?\n/)) {
+    const line = raw.replace(/\s+$/, "");
+    if (/^\s*(```|~~~)/.test(line)) { fence = !fence; continue; }
+    if (fence) continue;
+    if (/^\s*>/.test(line)) continue; // callouts / quotes
+    if (/^\s*-\s*\*\*[^*]+\*\*\s*:?/.test(line)) continue; // "- **Range:** 60 ft."
+    if (/^\s*_[^_*]*(cantrip|level\s*\d|\d+(st|nd|rd|th)[- ]level)[^_*]*_\s*$/i.test(line)) continue; // "_Evocation Cantrip_"
+    if (/^\s*#\w+(\s+#\w+)*\s*$/.test(line)) continue; // "#Spell"
+    if (/^\s*#{1,6}\s/.test(line) && !out.length) continue; // a title heading at the top
+    out.push(line);
+  }
+  return out
+    .join("\n")
+    .replace(/!\[\[[^\]]*\]\]/g, "")
+    .replace(/\[\[([^\]|]*)\|([^\]]*)\]\]/g, "$2")
+    .replace(/\[\[([^\]#|]*#)?([^\]]*)\]\]/g, "$2")
+    .replace(/<[^>]+>/g, "")
+    .replace(/\s*#Spell\s*$/i, "")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+// Reads the description of every spell on a character's Spells tab (by the
+// spell note's path), for buildAtlasCharacterNote.
+async function readAtlasSpellTexts(app, mainFile) {
+  const map = new Map();
+  try {
+    const sf = app.vault.getAbstractFileByPath(companionFilePath(app, mainFile, "Spells"));
+    const sfm = (sf instanceof TFile && (app.metadataCache.getFileCache(sf) || {}).frontmatter) || {};
+    for (const link of sfm.spells || []) {
+      const target = atlasLinkTarget(link);
+      const file = target ? app.metadataCache.getFirstLinkpathDest(target, mainFile.path) : null;
+      if (!(file instanceof TFile) || map.has(file.path)) continue;
+      try {
+        const desc = atlasSpellDescription(await app.vault.cachedRead(file));
+        if (desc) map.set(file.path, desc);
+      } catch (e) {
+        // That one spell just goes without its text.
+      }
+    }
+  } catch (e) {
+    // No spells - nothing to add.
+  }
+  return map;
+}
+
+function buildAtlasCharacterNote(app, mainFile, prevFm, spellText) {
+  const fm = buildAtlasCharacterFrontmatter(app, mainFile, { combatText: true, spellText });
   const prevPool = prevFm && Array.isArray(prevFm.hit_dice_pool) ? prevFm.hit_dice_pool : [];
   if (Array.isArray(fm.hit_dice_pool) && prevPool.length) {
     fm.hit_dice_pool = fm.hit_dice_pool.map((row) => {
@@ -21881,7 +22051,7 @@ class AtlasCharacterSync {
       // Spent hit dice exist only in Atlas (the sheet doesn't track them) -
       // keep whatever Atlas has instead of resetting them on every sync.
       const prevFm = existing instanceof TFile ? ((this.app.metadataCache.getFileCache(existing) || {}).frontmatter || {}) : {};
-      const content = buildAtlasCharacterNote(this.app, mainFile, prevFm);
+      const content = buildAtlasCharacterNote(this.app, mainFile, prevFm, await readAtlasSpellTexts(this.app, mainFile));
       if (existing instanceof TFile) {
         if ((await this.app.vault.read(existing)) === content) {
           this.lastWritten.set(path, content);
@@ -24770,7 +24940,7 @@ module.exports = class Dnd2024CharacterSheetPlugin extends Plugin {
             });
             const priorSet = new Set(draft._chosen || []);
             for (const o of options) {
-              const opt = select.createEl("option", { text: o });
+              const opt = select.createEl("option", { text: choiceOptionLabel(choiceDef, o) });
               opt.value = o;
               if (priorSet.has(o)) opt.selected = true;
               if (describeMap && describeMap[o]) opt.title = describeMap[o];
