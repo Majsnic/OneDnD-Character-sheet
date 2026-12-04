@@ -567,7 +567,7 @@ function buildHomebrewMechanicDefs() {
         targetSkill: mechanic.targetSkill || "",
         targetAbility: mechanic.targetAbility || "STR",
         targetSense: mechanic.targetSense || "Passive Perception",
-        source: mechanic.source === "ability" ? "ability" : "flat",
+        source: mechanic.source === "ability" ? "ability" : mechanic.source === "proficiency" ? "proficiency" : "flat",
         flatValue: Number(mechanic.flatValue) || 0,
         sourceAbility: mechanic.sourceAbility || "STR",
       };
@@ -3186,7 +3186,7 @@ async function applyStatBonusSideEffect(app, mainFile, def, featName) {
     const profBonus = proficiencyBonusForLevel(mainCache && mainCache.frontmatter ? mainCache.frontmatter.level : 1);
     await app.fileManager.processFrontMatter(abFile, (fm) => {
       const abilityMod = (key) => abilityModFromScore(fm[`${String(key || "").toLowerCase()}_score`]);
-      const bonusAmount = def.source === "ability" ? abilityMod(def.sourceAbility) : def.flatValue;
+      const bonusAmount = def.source === "ability" ? abilityMod(def.sourceAbility) : def.source === "proficiency" ? profBonus : def.flatValue;
 
       if (def.target === "skill") {
         const list = fm.skills_list || [];
@@ -3218,19 +3218,9 @@ async function applyStatBonusSideEffect(app, mainFile, def, featName) {
       } else if (def.target === "initiative") {
         const total = abilityMod("dex") + bonusAmount;
         fm.initiative = total >= 0 ? `+${total}` : `${total}`;
-      } else if (def.target === "ability") {
-        const applied = fm._homebrew_ability_bonus_applied || {};
-        if (!applied[featKey]) {
-          const scoreKey = `${String(def.targetAbility || "").toLowerCase()}_score`;
-          const modKey = `${String(def.targetAbility || "").toLowerCase()}_mod`;
-          const newScore = (Number(fm[scoreKey]) || 10) + bonusAmount;
-          fm[scoreKey] = newScore;
-          const m = abilityModFromScore(newScore);
-          fm[modKey] = m >= 0 ? `+${m}` : `${m}`;
-          applied[featKey] = true;
-          fm._homebrew_ability_bonus_applied = applied;
-        }
       }
+      // def.target === "ability" is handled by syncAbilityBonusSources (see
+      // applyFeatureSideEffects): it lasts only while the feature does.
     });
   } catch (e) {
     // Non-fatal - same best-effort reasoning as the rest of this file's side effects.
@@ -3345,8 +3335,179 @@ async function applyActionGrantSideEffect(app, mainFile, def, featName, level) {
 // warn about, e.g. resyncInventoryEffects' overrideItems param) - without
 // it, a level-scaling grantaction mechanic could compute its damage against
 // the character's PREVIOUS level right after a level-up.
+// Tells the open Abilities-based trackers (ability scores, saves, skills,
+// senses) of a character to redraw with freshly written data.
+function refreshAbilityTrackers(app, mainFile, abFm) {
+  try {
+    app.workspace.trigger("dnd-sheet:abilities-changed", mainFile.path, abFm);
+  } catch (e) {
+    // Open sheets catch up on their next render.
+  }
+}
+
+// ---- Ability score bonuses that come and go (v1.11.5, GitHub issue #6) ----
+// A bonus to an ability score from an equipped magic item (item note field
+// `ability_bonuses`, e.g. `{ str: 2 }`) or from a homebrew feature's "Add a
+// bonus to a stat -> Ability Score" mechanic now lasts only while its source
+// does: unequip the item (or remove the feature) and the score drops back.
+// Every bonus is recorded per source on the Abilities companion
+// (`ability_bonus_sources: { "item:<id>": { str: 2 } }`), so it can be taken
+// off again exactly. The stored score stays the effective one, so everything
+// that reads scores/modifiers keeps working unchanged; when a modifier moves,
+// the saving throw, skills, passive senses and Initiative of that ability
+// move by the same amount (any other bonus already in them is kept).
+const ABILITY_KEYS_LOWER = ["str", "dex", "con", "int", "wis", "cha"];
+function signedText(n) {
+  return n >= 0 ? `+${n}` : `${n}`;
+}
+// "STR", "Strength", "str" -> "str" (null for anything else).
+function abilityKeyOf(v) {
+  const k = String(v || "").trim().toLowerCase().slice(0, 3);
+  return ABILITY_KEYS_LOWER.includes(k) ? k : null;
+}
+// An item note's `ability_bonuses` as { str: 2, ... }. Accepts a map
+// ({ str: 2 } / { Strength: 2 }) or a list ([{ ability: STR, bonus: 2 }]).
+function itemAbilityBonuses(fm) {
+  const raw = fm && (fm.ability_bonuses ?? fm.ability_bonus);
+  const out = {};
+  const add = (k, v) => {
+    const key = abilityKeyOf(k);
+    const n = Number(v);
+    if (key && n) out[key] = (out[key] || 0) + n;
+  };
+  if (Array.isArray(raw)) {
+    for (const e of raw) if (e && typeof e === "object") add(e.ability ?? e.stat, e.bonus ?? e.value ?? e.amount);
+  } else if (raw && typeof raw === "object") {
+    for (const [k, v] of Object.entries(raw)) add(k, v);
+  }
+  return out;
+}
+// Moves one ability score by `delta` in an Abilities frontmatter object, and
+// everything derived from its modifier by the change in modifier.
+function shiftAbilityScore(fm, key, delta) {
+  if (!delta) return;
+  const scoreKey = `${key}_score`;
+  const oldScore = Number(fm[scoreKey]);
+  const base = isNaN(oldScore) ? 10 : oldScore;
+  const newScore = base + delta;
+  const oldMod = Math.floor((base - 10) / 2);
+  const newMod = Math.floor((newScore - 10) / 2);
+  fm[scoreKey] = newScore;
+  fm[`${key}_mod`] = signedText(newMod);
+  const d = newMod - oldMod;
+  if (!d) return;
+  const shiftText = (v) => signedText(parseSignedNumber(v) + d);
+  const ABBR = key.toUpperCase();
+  if (Array.isArray(fm.saves_list)) {
+    for (const sv of fm.saves_list) if (sv && abilityKeyOf(sv.ability) === key) sv.mod = shiftText(sv.mod);
+    fm.saves_list = fm.saves_list;
+  }
+  const shiftedSkills = new Set();
+  if (Array.isArray(fm.skills_list)) {
+    for (const sk of fm.skills_list) {
+      if (sk && abilityKeyOf(sk.ability) === key) {
+        sk.mod = shiftText(sk.mod);
+        shiftedSkills.add(String(sk.name || ""));
+      }
+    }
+    fm.skills_list = fm.skills_list;
+  }
+  if (Array.isArray(fm.senses_list)) {
+    for (const se of fm.senses_list) {
+      const info = se && PASSIVE_SENSE_INFO[se.name];
+      if (info && String(info.ability).toUpperCase() === ABBR && !isNaN(Number(se.value))) se.value = Number(se.value) + d;
+    }
+    fm.senses_list = fm.senses_list;
+  }
+  if (key === "dex" && fm.initiative != null) fm.initiative = shiftText(fm.initiative);
+}
+// Brings the recorded bonuses of every source whose key starts with `scope`
+// ("item:" or "feature:") in line with `desired` ({ sourceKey: { str: 2 } }).
+// Writes only when something differs; returns the written frontmatter, or
+// null when nothing changed.
+async function syncAbilityBonusSources(app, mainFile, scope, desired, extraMutate) {
+  const abFile = await ensureAbilitiesSubFile(app, mainFile);
+  const clean = (m) => {
+    const o = {};
+    for (const k of ABILITY_KEYS_LOWER) if (m && Number(m[k])) o[k] = Number(m[k]);
+    return o;
+  };
+  const differs = (fm) => {
+    const applied = (fm && fm.ability_bonus_sources) || {};
+    const keys = new Set([...Object.keys(applied).filter((k) => k.startsWith(scope)), ...Object.keys(desired)]);
+    for (const k of keys) {
+      const want = clean(desired[k]), have = clean(applied[k]);
+      for (const a of ABILITY_KEYS_LOWER) if ((want[a] || 0) !== (have[a] || 0)) return true;
+    }
+    return false;
+  };
+  const cached = (app.metadataCache.getFileCache(abFile) || {}).frontmatter || {};
+  if (!differs(cached) && !(extraMutate && extraMutate.needed(cached))) return null;
+  let result = null;
+  await app.fileManager.processFrontMatter(abFile, (fm) => {
+    if (extraMutate) extraMutate.run(fm);
+    const applied = { ...(fm.ability_bonus_sources || {}) };
+    const keys = new Set([...Object.keys(applied).filter((k) => k.startsWith(scope)), ...Object.keys(desired)]);
+    for (const k of keys) {
+      const want = clean(desired[k]), have = clean(applied[k]);
+      for (const a of ABILITY_KEYS_LOWER) shiftAbilityScore(fm, a, (want[a] || 0) - (have[a] || 0));
+      if (Object.keys(want).length) applied[k] = want;
+      else delete applied[k];
+    }
+    if (Object.keys(applied).length) fm.ability_bonus_sources = applied;
+    else delete fm.ability_bonus_sources;
+    result = fm;
+  });
+  return result;
+}
+// Feature-granted ability score bonuses for the features a character has now
+// (homebrew "Add a bonus to a stat -> Ability Score" mechanics).
+function featureAbilityBonuses(features, ctx) {
+  const desired = {};
+  for (const feat of features || []) {
+    const def = findHomebrewMechanicDef(HOMEBREW.statBonusDefs, feat && feat.name);
+    if (!def || def.target !== "ability") continue;
+    const key = abilityKeyOf(def.targetAbility);
+    if (!key) continue;
+    let amount;
+    if (def.source === "ability") amount = abilityModFromScore(ctx.abFm[`${abilityKeyOf(def.sourceAbility) || "con"}_score`]);
+    else if (def.source === "proficiency") amount = proficiencyBonusForLevel(ctx.level);
+    else amount = Number(def.flatValue) || 0;
+    if (!amount) continue;
+    const src = `feature:${String(feat.name).trim().toLowerCase()}`;
+    desired[src] = { ...(desired[src] || {}), [key]: ((desired[src] || {})[key] || 0) + amount };
+  }
+  return desired;
+}
+
 async function applyFeatureSideEffects(app, mainFile, features, levelOverride) {
   const list = features || [];
+  // Ability score bonuses from features first - skills/saves/uses below are
+  // worked out from the scores.
+  try {
+    const ctx = usesFormulaCtx(app, mainFile, levelOverride);
+    const desired = featureAbilityBonuses(list, ctx);
+    // Bonuses older versions added permanently (marked in
+    // _homebrew_ability_bonus_applied): count them as already applied, so
+    // they aren't added a second time, and drop the old marker.
+    const migrate = {
+      needed: (fm) => !!fm._homebrew_ability_bonus_applied,
+      run: (fm) => {
+        const old = fm._homebrew_ability_bonus_applied || {};
+        const applied = { ...(fm.ability_bonus_sources || {}) };
+        for (const featKey of Object.keys(old)) {
+          const src = `feature:${featKey}`;
+          if (desired[src] && !applied[src]) applied[src] = { ...desired[src] };
+        }
+        if (Object.keys(applied).length) fm.ability_bonus_sources = applied;
+        delete fm._homebrew_ability_bonus_applied;
+      },
+    };
+    const written = await syncAbilityBonusSources(app, mainFile, "feature:", desired, migrate);
+    if (written) refreshAbilityTrackers(app, mainFile, written);
+  } catch (e) {
+    // Non-fatal.
+  }
   await applyWoodElfSpeed(app, mainFile, list);
   // Formula-driven uses (Lucky = PB, Bardic Inspiration = CHA mod, ...)
   // follow the new level / scores right away.
@@ -7092,6 +7253,7 @@ function itemNoteHasEquipEffect(fm) {
   if (fm.item_category === "Weapon" && fm.damage_dice) return true;
   if (itemArmorCategory(fm)) return true;
   if (Array.isArray(fm.powers) && fm.powers.length > 0) return true;
+  if (Object.keys(itemAbilityBonuses(fm)).length) return true;
   return false;
 }
 
@@ -7662,7 +7824,27 @@ async function resyncInventoryEffects(app, mainFile, overrideItems) {
   }
 
   const abilitiesFile = await ensureAbilitiesSubFile(app, mainFile);
-  const abilitiesFm = (app.metadataCache.getFileCache(abilitiesFile) || {}).frontmatter || {};
+  // Ability score bonuses from equipped (and, if needed, attuned) items -
+  // applied while worn, taken back off when unequipped (see
+  // syncAbilityBonusSources). Done first, so the attack/AC maths below uses
+  // the new scores.
+  let syncedAbFm = null;
+  try {
+    const desiredItemBonuses = {};
+    for (const item of items || []) {
+      if (!item || !item.equipped || !item.item_link) continue;
+      const f = app.metadataCache.getFirstLinkpathDest(String(item.item_link).replace(/^\[\[|\]\]$/g, "").split("|")[0], mainFile.path);
+      const ifm = (f && (app.metadataCache.getFileCache(f) || {}).frontmatter) || {};
+      if (ifm.requires_attunement && !item.attuned) continue;
+      const b = itemAbilityBonuses(ifm);
+      if (Object.keys(b).length) desiredItemBonuses[`item:${item.id || item.item_link}`] = b;
+    }
+    syncedAbFm = await syncAbilityBonusSources(app, mainFile, "item:", desiredItemBonuses);
+    if (syncedAbFm) refreshAbilityTrackers(app, mainFile, syncedAbFm);
+  } catch (e) {
+    // Non-fatal - the rest of the equip sync still runs.
+  }
+  const abilitiesFm = syncedAbFm || (app.metadataCache.getFileCache(abilitiesFile) || {}).frontmatter || {};
   const strMod = parseSignedNumber(abilitiesFm.str_mod);
   const dexMod = parseSignedNumber(abilitiesFm.dex_mod);
   const conMod = parseSignedNumber(abilitiesFm.con_mod);
@@ -12183,13 +12365,20 @@ class StatTracker extends MarkdownRenderChild {
   async onload() {
     this.subFile = await ensureAbilitiesSubFile(this.app, this.mainFile);
     await this.render();
+    // Ability scores changed elsewhere (an item or feature bonus - see
+    // refreshAbilityTrackers): redraw with the data just written.
+    this.registerEvent(
+      this.app.workspace.on("dnd-sheet:abilities-changed", (path, fm) => {
+        if (path === this.mainFile.path) this.render(fm);
+      })
+    );
   }
 
-  async render() {
+  async render(overrideFm) {
     const el = this.containerEl;
     el.empty();
     const cache = this.app.metadataCache.getFileCache(this.subFile);
-    const fm = (cache && cache.frontmatter) || {};
+    const fm = overrideFm || (cache && cache.frontmatter) || {};
     const mod = fm[`${this.abilityKey}_mod`] ?? "+0";
     const score = fm[`${this.abilityKey}_score`] ?? 10;
     el.createEl("span", { cls: "stat-mod", text: mod });
@@ -12208,13 +12397,20 @@ class SavesTracker extends MarkdownRenderChild {
   async onload() {
     this.subFile = await ensureAbilitiesSubFile(this.app, this.mainFile);
     await this.render();
+    // Ability scores changed elsewhere (an item or feature bonus - see
+    // refreshAbilityTrackers): redraw with the data just written.
+    this.registerEvent(
+      this.app.workspace.on("dnd-sheet:abilities-changed", (path, fm) => {
+        if (path === this.mainFile.path) this.render(fm);
+      })
+    );
   }
 
-  async render() {
+  async render(overrideFm) {
     const el = this.containerEl;
     el.empty();
     const cache = this.app.metadataCache.getFileCache(this.subFile);
-    const fm = (cache && cache.frontmatter) || {};
+    const fm = overrideFm || (cache && cache.frontmatter) || {};
     const saves = fm.saves_list || [];
 
     const wrap = el.createEl("div", { cls: "saves-columns" });
@@ -12241,6 +12437,13 @@ class SensesTracker extends MarkdownRenderChild {
   async onload() {
     this.subFile = await ensureAbilitiesSubFile(this.app, this.mainFile);
     await this.render();
+    // Ability scores changed elsewhere (an item or feature bonus - see
+    // refreshAbilityTrackers): redraw with the data just written.
+    this.registerEvent(
+      this.app.workspace.on("dnd-sheet:abilities-changed", (path, fm) => {
+        if (path === this.mainFile.path) this.render(fm);
+      })
+    );
   }
 
   cleanSenseName(name) {
@@ -12266,11 +12469,11 @@ class SensesTracker extends MarkdownRenderChild {
     return results;
   }
 
-  async render() {
+  async render(overrideFm) {
     const el = this.containerEl;
     el.empty();
     const cache = this.app.metadataCache.getFileCache(this.subFile);
-    const fm = (cache && cache.frontmatter) || {};
+    const fm = overrideFm || (cache && cache.frontmatter) || {};
     const senses = fm.senses_list || [];
 
     for (const item of senses) {
@@ -12422,13 +12625,20 @@ class SkillsTracker extends MarkdownRenderChild {
   async onload() {
     this.subFile = await ensureAbilitiesSubFile(this.app, this.mainFile);
     await this.render();
+    // Ability scores changed elsewhere (an item or feature bonus - see
+    // refreshAbilityTrackers): redraw with the data just written.
+    this.registerEvent(
+      this.app.workspace.on("dnd-sheet:abilities-changed", (path, fm) => {
+        if (path === this.mainFile.path) this.render(fm);
+      })
+    );
   }
 
-  async render() {
+  async render(overrideFm) {
     const el = this.containerEl;
     el.empty();
     const cache = this.app.metadataCache.getFileCache(this.subFile);
-    const fm = (cache && cache.frontmatter) || {};
+    const fm = overrideFm || (cache && cache.frontmatter) || {};
     const skills = fm.skills_list || [];
 
     for (const item of skills) {
@@ -13375,16 +13585,40 @@ function buildCharSheetFields(app, leftCol, rightCol, page, isCreate) {
   applyClassSavingThrows();
 
   rightCol.createEl("div", { cls: "stat-subheader", text: "Skills" });
+  // Column labels for the two checkboxes: Proficient, and Expertise (double
+  // proficiency bonus - GitHub issue #5; before, Expertise could only come
+  // from a class feature like a Rogue's).
+  const skillHead = rightCol.createEl("div", { cls: "skill-edit-row skill-edit-head" });
+  skillHead.createEl("span");
+  skillHead.createEl("span");
+  skillHead.createEl("span", { cls: "skill-edit-head-label", text: "Prof", attr: { title: "Proficient" } });
+  skillHead.createEl("span", { cls: "skill-edit-head-label", text: "Exp", attr: { title: "Expertise (double proficiency bonus)" } });
+  skillHead.createEl("span");
   const skills = (page.skills_list && page.skills_list.length) ? page.skills_list : STANDARD_SKILLS;
   const skillRows = skills.map((item) => {
     const row = rightCol.createEl("div", { cls: "skill-edit-row" });
     row.createEl("span", { cls: "action-modal-label", text: item.ability });
     row.createEl("span", { cls: "action-modal-label", text: item.name });
-    const profCb = row.createEl("input", { type: "checkbox" });
+    const profCb = row.createEl("input", { type: "checkbox", attr: { title: "Proficient" } });
     profCb.checked = !!item.prof;
+    const expCb = row.createEl("input", { type: "checkbox", cls: "skill-expertise-cb", attr: { title: "Expertise (double proficiency bonus)" } });
+    expCb.checked = !!item.expertise;
+    // Expertise needs proficiency: ticking it ticks Proficient too, and
+    // unticking Proficient clears Expertise.
+    expCb.addEventListener("change", () => {
+      if (expCb.checked && !profCb.checked) {
+        profCb.checked = true;
+        profCb.dispatchEvent(new Event("change"));
+        // The skill cap may have refused the proficiency - then no Expertise either.
+        if (!profCb.checked) expCb.checked = false;
+      }
+    });
+    profCb.addEventListener("change", () => {
+      if (!profCb.checked && expCb.checked) expCb.checked = false;
+    });
     const modInput = row.createEl("span", { cls: "condition-desc" });
     modInput.textContent = item.mod;
-    return { ability: item.ability, name: item.name, profCb, modInput };
+    return { ability: item.ability, name: item.name, profCb, expCb, modInput, orig: item };
   });
 
   // ---- Skill proficiency cap ----
@@ -13450,7 +13684,7 @@ function buildCharSheetFields(app, leftCol, rightCol, page, isCreate) {
       s.modInput.textContent = total >= 0 ? `+${total}` : `${total}`;
     }
     for (const sk of skillRows) {
-      const total = abilityMod(sk.ability) + (sk.profCb.checked ? profBonus : 0);
+      const total = abilityMod(sk.ability) + (sk.profCb.checked ? profBonus * (sk.expCb && sk.expCb.checked ? 2 : 1) : 0);
       sk.modInput.textContent = total >= 0 ? `+${total}` : `${total}`;
     }
     // Passive Perception/Investigation/Insight = 10 + that skill's total.
@@ -13461,13 +13695,17 @@ function buildCharSheetFields(app, leftCol, rightCol, page, isCreate) {
       if (!sr.skillName) continue;
       const linkedSkill = skillRows.find((sk) => sk.name === sr.skillName);
       const proficient = linkedSkill ? linkedSkill.profCb.checked : sr.profCb.checked;
+      const expert = !!(linkedSkill && linkedSkill.expCb && linkedSkill.expCb.checked);
       sr.profCb.checked = proficient;
-      const total = 10 + abilityMod(sr.ability) + (proficient ? profBonus : 0);
+      const total = 10 + abilityMod(sr.ability) + (proficient ? profBonus * (expert ? 2 : 1) : 0);
       sr.valueSpan.textContent = String(total);
     }
   };
   for (const s of saveRows) s.profCb.addEventListener("change", recalcAll);
-  for (const sk of skillRows) sk.profCb.addEventListener("change", recalcAll);
+  for (const sk of skillRows) {
+    sk.profCb.addEventListener("change", recalcAll);
+    sk.expCb.addEventListener("change", recalcAll);
+  }
   levelSelect.addEventListener("change", recalcAll);
   multiclassCheckbox.addEventListener("change", recalcAll);
   secondaryLevelSelect.addEventListener("change", recalcAll);
@@ -16793,7 +17031,7 @@ class OverviewTracker extends MarkdownRenderChild {
         .map((r) => ({ name: r.nameSelect.value.trim(), range: r.rangeInput.value.trim() }));
       const newSaves = saveRows.map((r) => ({ ability: r.ability, mod: r.modInput.textContent, prof: r.profCb.checked }));
       const newSenses = senseRows.map((r) => ({ name: r.name, value: r.valueSpan ? r.valueSpan.textContent : r.valInput.value }));
-      const newSkills = skillRows.map((r) => ({ ability: r.ability, name: r.name, mod: r.modInput.textContent, prof: r.profCb.checked }));
+      const newSkills = skillRows.map((r) => ({ ...(r.orig || {}), ability: r.ability, name: r.name, mod: r.modInput.textContent, prof: r.profCb.checked, expertise: r.profCb.checked && r.expCb.checked }));
 
       const classNamesOut = [classSelect.value];
       // Subclass isn't chosen until level 3 (2024 rules) - if the row is
@@ -17112,6 +17350,7 @@ function renderMechanicEditor(parentEl, holder) {
     const sourceSelect = sourceRow.createEl("select");
     const SOURCE_OPTS = [
       ["ability", "Equal to an ability modifier"],
+      ["proficiency", "Equal to Proficiency Bonus"],
       ["flat", "A flat number"],
     ];
     for (const [val, label] of SOURCE_OPTS) {
@@ -18019,6 +18258,10 @@ function buildHomebrewItemNote(data) {
   }
 
   if (data.specialProperties) fm.push(`special_properties: ${yamlQuote(data.specialProperties)}`);
+  // Ability score bonuses while equipped, e.g. "ability_bonuses: { str: 2 }"
+  // (see itemAbilityBonuses / syncAbilityBonusSources).
+  const abilityBonusPairs = Object.entries(data.abilityBonuses || {}).filter(([, v]) => Number(v));
+  if (abilityBonusPairs.length) fm.push(`ability_bonuses: { ${abilityBonusPairs.map(([k, v]) => `${k}: ${Number(v)}`).join(", ")} }`);
 
   const cleanPowers = (data.powers || []).filter((p) => p && p.name && p.name.trim());
   if (cleanPowers.length) {
@@ -18232,6 +18475,24 @@ function openHomebrewItemWizard(onDone) {
   aStealthRow.createEl("span", { cls: "action-modal-label", text: "Stealth Disadvantage" });
   const aStealthCheckbox = aStealthRow.createEl("input", { type: "checkbox" });
 
+  // -- Ability score bonuses (any category, v1.11.5) --
+  // Added to the character's scores while the item is equipped (and attuned,
+  // if it needs attunement), taken off again when it's unequipped.
+  modal.createEl("h4", { text: "Ability Score Bonuses (optional)" });
+  modal.createEl("p", {
+    cls: "setting-item-description",
+    text: "Added to the character's ability scores while the item is equipped (and attuned, if it requires attunement). Unequip it and the scores go back.",
+  });
+  const abilityBonusRow = modal.createEl("div", { cls: "action-modal-row homebrew-ability-bonus-row" });
+  const abilityBonusInputs = {};
+  for (const k of ["str", "dex", "con", "int", "wis", "cha"]) {
+    const cell = abilityBonusRow.createEl("label", { cls: "homebrew-ability-bonus-cell" });
+    cell.createEl("span", { text: k.toUpperCase() });
+    const inp = cell.createEl("input", { type: "text", cls: "action-modal-narrow" });
+    inp.placeholder = "0";
+    abilityBonusInputs[k] = inp;
+  }
+
   // -- Charges (any category) --
   modal.createEl("h4", { text: "Charges (optional)" });
   const chargesRow = modal.createEl("div", { cls: "action-modal-row" });
@@ -18356,6 +18617,11 @@ function openHomebrewItemWizard(onDone) {
       stealthDisadvantage: aStealthCheckbox.checked,
       chargesMax: chargesMaxInput.value.trim(),
       chargesRecharge: chargesRechargeInput.value.trim(),
+      abilityBonuses: Object.fromEntries(
+        Object.entries(abilityBonusInputs)
+          .map(([k, inp]) => [k, parseInt(String(inp.value).replace(/^\+/, ""), 10) || 0])
+          .filter(([, v]) => v)
+      ),
       powers: powers.map((p) => ({ ...p })),
     };
     overlay.remove();
@@ -25404,7 +25670,7 @@ module.exports = class Dnd2024CharacterSheetPlugin extends Plugin {
       const specialSenses = deriveSensesFromRace(refs.raceSelect.value);
       const saves = refs.saveRows.map((r) => ({ ability: r.ability, mod: r.modInput.textContent, prof: r.profCb.checked }));
       const senses = refs.senseRows.map((r) => ({ name: r.name, value: r.valueSpan ? r.valueSpan.textContent : r.valInput.value }));
-      const skills = refs.skillRows.map((r) => ({ ability: r.ability, name: r.name, mod: r.modInput.textContent, prof: r.profCb.checked }));
+      const skills = refs.skillRows.map((r) => ({ ...(r.orig || {}), ability: r.ability, name: r.name, mod: r.modInput.textContent, prof: r.profCb.checked, expertise: r.profCb.checked && r.expCb.checked }));
 
       const { classNames, subclasses, classLevels, level } = collectClassSelections();
 

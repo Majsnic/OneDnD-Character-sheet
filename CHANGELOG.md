@@ -2,6 +2,19 @@
 
 All notable changes to One DnD Character Sheet. Newest first.
 
+## 1.11.5 – 2026-12-04
+### Added
+- **Expertise checkbox for skills** (#5). Update Character Sheet and Create Character have an **Exp** box next to each skill's **Prof** box. Ticking it doubles the proficiency bonus for that skill, and for its passive sense (Passive Perception etc.). Ticking Exp also ticks Prof; unticking Prof clears Exp.
+- **"Equal to Proficiency Bonus"** as a bonus amount for the homebrew **Add a bonus to a stat** mechanic (#5), next to *an ability modifier* and *a flat number*. It grows with your level.
+- **Ability score bonuses that last only while their source does** (#6).
+  - **Items:** an item note can carry `ability_bonuses: { str: 2 }`. The Homebrew Item wizard has a new *Ability Score Bonuses* row for it. The bonus is added while the item is equipped (and attuned, if it requires attunement), and taken off when it's unequipped.
+  - **Features:** a homebrew feature's *bonus to an Ability Score* now lasts only while the character has the feature. Remove the feature and the score goes back.
+  - When a modifier changes, the saving throw, skills, passive senses and Initiative of that ability change with it. Any other bonuses they already had are kept.
+### Fixed
+- Saving Update Character Sheet no longer drops a skill's Expertise or other extra marks.
+### Notes
+- Ability bonuses that older versions added permanently through a homebrew feature are counted as already applied, so they're not added twice. If the feature is later removed, the bonus comes off.
+
 ## 1.11.4 – 2026-12-02
 ### Fixed
 - **Dragonborn:** the Draconic Ancestry dropdown shows each colour's damage type (*Black (Acid)*, *Red (Fire)*…). Before, it only appeared as a hover tooltip.

@@ -2148,7 +2148,7 @@
 }
 .skill-edit-row {
   display: grid;
-  grid-template-columns: 36px minmax(0, 130px) 24px 60px;
+  grid-template-columns: 36px minmax(0, 130px) 24px 24px 60px;
   align-items: center;
   gap: 8px;
   margin-bottom: 6px;
@@ -4310,4 +4310,32 @@
     margin-bottom: 0;
     padding-top: 12px;
   }
+}
+
+/* Skills editor (Update Character Sheet / Create Character): "Prof" and
+   "Exp" column labels above the two checkboxes (v1.11.5, issue #5). */
+.skill-edit-head {
+  margin-bottom: 2px;
+}
+.skill-edit-head-label {
+  font-size: 0.7em;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--dnd-dim, var(--text-muted));
+  text-align: center;
+}
+.homebrew-ability-bonus-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+.homebrew-ability-bonus-cell {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-weight: 600;
+}
+.homebrew-ability-bonus-cell input {
+  width: 3.2em;
 }
