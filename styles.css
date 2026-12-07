@@ -4339,3 +4339,80 @@
 .homebrew-ability-bonus-cell input {
   width: 3.2em;
 }
+
+/* ===== Overview character menu (v1.11.7) =====
+   One ☰ button replaces the Export / Update Character Sheet / Level Up
+   button row, in the same place: bottom left of the Overview card. */
+.dnd-sheet.dnd-sheet .overview-menu-row {
+  justify-content: flex-start;
+}
+.dnd-sheet.dnd-sheet .overview-menu-btn {
+  width: auto;
+  height: 32px;
+  padding: 0 10px 0 7px;
+  gap: 6px;
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.9em;
+  white-space: nowrap;
+  border-radius: 6px;
+  border: 1px solid var(--dnd-border, var(--background-modifier-border));
+  background: var(--dnd-card, var(--background-secondary));
+  color: var(--dnd-text, var(--text-normal));
+  cursor: pointer;
+}
+.dnd-sheet.dnd-sheet .overview-menu-btn:hover {
+  color: var(--dnd-accent, #c05a4a);
+}
+.dnd-sheet .overview-menu-icon {
+  display: flex;
+}
+.dnd-sheet .overview-menu-btn svg {
+  width: 18px;
+  height: 18px;
+}
+
+/* Refresh from D&D Beyond review window */
+.dnd-ddb-refresh-modal .modal {
+  max-width: 640px;
+}
+.dnd-ddb-refresh-list {
+  max-height: 55vh;
+  overflow-y: auto;
+  margin: 8px 0 12px;
+}
+.dnd-ddb-refresh-group {
+  margin-bottom: 12px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--background-modifier-border);
+}
+.dnd-ddb-refresh-group:last-child {
+  border-bottom: none;
+}
+.dnd-ddb-refresh-group-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+.dnd-ddb-refresh-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 2px 0 2px 22px;
+  line-height: 1.35;
+  cursor: pointer;
+}
+.dnd-ddb-refresh-row input,
+.dnd-ddb-refresh-group-head input {
+  flex: 0 0 auto;
+  margin-top: 2px;
+}
+.dnd-ddb-refresh-unmatched {
+  margin-bottom: 12px;
+  font-size: 0.9em;
+  color: var(--text-muted);
+}

@@ -1,4 +1,4 @@
-const { Plugin, MarkdownRenderChild, getAllTags, Notice, Modal, Setting, PluginSettingTab, TFile, TFolder, MarkdownRenderer, requestUrl, Platform, stringifyYaml } = require("obsidian");
+const { Plugin, MarkdownRenderChild, getAllTags, Notice, Modal, Setting, PluginSettingTab, TFile, TFolder, MarkdownRenderer, requestUrl, Platform, stringifyYaml, Menu, setIcon } = require("obsidian");
 
 // Short mechanical reminders, standard 5e 2024 rules - same summaries as
 // the previous dataviewjs version. zeroSpeed marks conditions that
@@ -14733,28 +14733,85 @@ class OverviewTracker extends MarkdownRenderChild {
     // extra row that stretches the tab box taller. CSS vertically centers
     // this row within leftCol's stretched height, so it sits in the middle
     // of the left side rather than jammed right under the text.
-    const overviewBtnRow = leftCol.createEl("div", { cls: "hp-extra-row overview-btn-row" });
-
-    // Placed first in the row (i.e. before Update Character Sheet), per
-    // request - see exportCharacterPdf() below.
-    // "Export" asks how: PDF (print) or ZIP (move to another vault) - see
-    // ExportChoiceModal.
-    const exportBtn = overviewBtnRow.createEl("button", { cls: "action-btn-update", text: "Export" });
-    exportBtn.onclick = () => {
-      new ExportChoiceModal(this.app, {
-        pdf: () => this.exportCharacterPdf(),
-        zip: () => {
-          const plugin = this.app.plugins.plugins["onednd-character-sheet"];
-          if (plugin && typeof plugin.openExportCharacter === "function") plugin.openExportCharacter(file);
-        },
-      }).open();
+    // ---- Character menu (v1.11.7) ----
+    // One ☰ button instead of a row of buttons: Update Character Sheet,
+    // Level Up, Export and Refresh from D&D Beyond. It sits in the same
+    // bottom-left spot the old button row used (inside leftCol, under the
+    // text), so players find it where they're used to. Obsidian's own
+    // Menu, so it opens as a dropdown on desktop and as a bottom sheet on
+    // a phone.
+    const overviewBtnRow = leftCol.createEl("div", { cls: "hp-extra-row overview-btn-row overview-menu-row" });
+    const menuBtn = overviewBtnRow.createEl("button", {
+      cls: "clickable-icon overview-menu-btn",
+      attr: { "aria-label": "Character menu", title: "Character menu" },
+    });
+    setIcon(menuBtn.createSpan({ cls: "overview-menu-icon" }), "menu");
+    menuBtn.createSpan({ cls: "overview-menu-label", text: "Character sheet options" });
+    menuBtn.onclick = (evt) => {
+      evt.preventDefault();
+      evt.stopPropagation();
+      const menu = new Menu();
+      menu.addItem((item) => item.setTitle("Update Character Sheet").setIcon("pencil").onClick(() => this.openCharSheetModal()));
+      menu.addItem((item) => item.setTitle("Level Up").setIcon("arrow-up-circle").onClick(() => this.openLevelUpModal()));
+      // "Export" asks how: PDF (print) or ZIP (move to another vault) - see
+      // ExportChoiceModal.
+      menu.addItem((item) =>
+        item.setTitle("Export").setIcon("download").onClick(() => {
+          new ExportChoiceModal(this.app, {
+            pdf: () => this.exportCharacterPdf(),
+            zip: () => {
+              const plugin = this.app.plugins.plugins["onednd-character-sheet"];
+              if (plugin && typeof plugin.openExportCharacter === "function") plugin.openExportCharacter(file);
+            },
+          }).open();
+        })
+      );
+      menu.addSeparator();
+      menu.addItem((item) =>
+        item
+          .setTitle(fm.dndbeyond_id ? "Refresh from D&D Beyond" : "Refresh from D&D Beyond…")
+          .setIcon("refresh-cw")
+          .onClick(() => this.refreshFromDndBeyond())
+      );
+      const rect = menuBtn.getBoundingClientRect();
+      menu.showAtPosition({ x: rect.left, y: rect.bottom + 4 });
     };
+  }
 
-    const updateBtn = overviewBtnRow.createEl("button", { cls: "action-btn-update", text: "Update Character Sheet" });
-    updateBtn.onclick = () => this.openCharSheetModal();
-
-    const levelUpBtn = overviewBtnRow.createEl("button", { cls: "action-btn-update", text: "Level Up" });
-    levelUpBtn.onclick = () => this.openLevelUpModal();
+  // ---- Refresh from D&D Beyond (v1.11.7) ----
+  // Fetches the character's public D&D Beyond sheet again (its id is saved
+  // as `dndbeyond_id` when a character is imported; a character made in
+  // this vault is asked for the link once), reads it exactly like an import
+  // does, and shows what differs from this sheet. Nothing is written until
+  // the player ticks what to take and clicks Apply. Play state stays the
+  // sheet's own: current HP (it only moves with a changed max), spent
+  // uses and slots, conditions, notes and backstory are never touched.
+  async refreshFromDndBeyond() {
+    const plugin = this.app.plugins.plugins["onednd-character-sheet"];
+    if (!plugin || typeof plugin.importFromDndBeyond !== "function") return;
+    const file = this.mainFile;
+    const mainFm = (this.app.metadataCache.getFileCache(file) || {}).frontmatter || {};
+    let idOrUrl = mainFm.dndbeyond_id ? String(mainFm.dndbeyond_id) : "";
+    if (!idOrUrl) {
+      idOrUrl = await new DdbLinkModal(this.app, mainFm.character_name || file.basename).ask();
+      if (!idOrUrl) return;
+      if (!extractDdbCharacterId(idOrUrl)) {
+        new Notice("That doesn't look like a D&D Beyond character URL or ID.");
+        return;
+      }
+    }
+    const fetching = new Notice("Fetching the character from D&D Beyond…", 0);
+    let snap;
+    try {
+      snap = await plugin.importFromDndBeyond(idOrUrl, { snapshotOnly: true });
+    } finally {
+      fetching.hide();
+    }
+    if (!snap) return;
+    const changes = await buildDdbRefreshChanges(this.app, file, snap);
+    new DdbRefreshModal(this.app, file, snap, changes, async () => {
+      await this.render();
+    }).open();
   }
 
   // ---- Initiative Tracker / Initiative Tracker Plus autofill mirror ----
@@ -19947,6 +20004,521 @@ async function runCharacterImport(app, plan, entries, settings) {
 // ---- UI (Obsidian modals) ----
 // The Overview tab's "Export" button: pick PDF (printing) or ZIP (moving
 // the character to another vault).
+// ---- Refresh from D&D Beyond (v1.11.7) ----
+// Compares a D&D Beyond snapshot (importFromDndBeyond(id, { snapshotOnly }))
+// with the character's current sheet and lists every difference as a
+// change the player can tick. buildDdbRefreshChanges only reads;
+// applyDdbRefreshChanges writes just the ticked changes.
+//
+// Defaults: anything D&D Beyond added or changed is ticked; anything that
+// would REMOVE something from the sheet (a spell, an item, a language, a
+// resistance) starts unticked, because the sheet may hold things D&D
+// Beyond doesn't know about (vault-only items, homebrew, DM handouts).
+// Play state is never offered: current HP only moves with a changed max,
+// and spent uses / slots, conditions, notes and backstory stay as they are.
+
+function ddbLinkName(link) {
+  return String(link || "")
+    .replace(/^\[\[|\]\]$/g, "")
+    .split("|")[0]
+    .split("/")
+    .pop()
+    .replace(/\.md$/i, "")
+    .trim();
+}
+function ddbListText(list) {
+  return (list || []).map((x) => String(x)).filter(Boolean).join(", ") || "—";
+}
+function ddbSameJson(a, b) {
+  return JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+}
+// Class levels compared without caring about key order or zero entries.
+function ddbNormClassLevels(m) {
+  const out = {};
+  for (const [k, v] of Object.entries(m || {})) if (Number(v)) out[String(k).toLowerCase()] = Number(v);
+  return JSON.stringify(Object.keys(out).sort().map((k) => [k, out[k]]));
+}
+
+async function buildDdbRefreshChanges(app, mainFile, snap) {
+  const fd = snap.formData;
+  const read = (f) => (f instanceof TFile ? (app.metadataCache.getFileCache(f) || {}).frontmatter || {} : {});
+  const mainFm = read(mainFile);
+  const abFm = read(app.vault.getAbstractFileByPath(companionFilePath(app, mainFile, "Abilities")));
+  const featFm = read(app.vault.getAbstractFileByPath(companionFilePath(app, mainFile, "Features")));
+  const spellFm = read(app.vault.getAbstractFileByPath(companionFilePath(app, mainFile, "Spells")));
+  const invFm = read(app.vault.getAbstractFileByPath(companionFilePath(app, mainFile, "Inventory")));
+  const defFm = read(app.vault.getAbstractFileByPath(companionFilePath(app, mainFile, "Defenses")));
+
+  const groups = [];
+  const group = (title) => {
+    const g = { title, items: [] };
+    groups.push(g);
+    return g;
+  };
+  let seq = 0;
+  const add = (g, label, checked, data) => g.items.push({ id: `c${seq++}`, label, checked, ...data });
+
+  // ---- Character basics (main note) ----
+  const basics = group("Character");
+  const mainField = (key, label, to) => {
+    const from = mainFm[key];
+    if (to == null || to === "" || String(from ?? "") === String(to)) return;
+    add(basics, `${label}: ${from ?? "—"} → ${to}`, true, { kind: "main", key, to });
+  };
+  mainField("level", "Level", fd.level);
+  mainField("class", "Class", (fd.classNames || []).join(" / "));
+  mainField("race", "Species", fd.race);
+  mainField("armor_class", "Armor Class", fd.armorClass);
+  if (Number(fd.hpMax) && Number(mainFm.hp_max) !== Number(fd.hpMax)) {
+    add(basics, `Max HP: ${mainFm.hp_max ?? "—"} → ${fd.hpMax} (current HP moves by the same amount)`, true, { kind: "hpmax", to: Number(fd.hpMax) });
+  }
+  const abField = (key, label, to, same) => {
+    const from = abFm[key];
+    if (to == null || (same ? same(from, to) : String(from ?? "") === String(to))) return;
+    const show = (v) => (v && typeof v === "object" ? Object.entries(v).map(([k, n]) => `${k} ${n}`).join(", ") || "—" : v || "—");
+    add(basics, `${label}: ${show(from)} → ${show(to)}`, true, { kind: "ab", key, to });
+  };
+  abField("subclass", "Subclass", (fd.subclasses || []).join(" / "));
+  if ((fd.classNames || []).length > 1) abField("class_levels", "Class levels", fd.classLevels || {}, (a, b) => ddbNormClassLevels(a) === ddbNormClassLevels(b));
+  abField("background", "Background", fd.background);
+  abField("alignment", "Alignment", fd.alignment);
+  abField("base_speed", "Speed", fd.baseSpeed);
+
+  // ---- Ability scores ----
+  const scores = group("Ability scores");
+  for (const k of ABILITY_KEYS_LOWER) {
+    const to = Number(fd.abilityScores && fd.abilityScores[`${k}_score`]);
+    const from = Number(abFm[`${k}_score`]);
+    if (!to || from === to) continue;
+    add(scores, `${k.toUpperCase()}: ${isNaN(from) ? "—" : from} → ${to}`, true, { kind: "score", key: k, delta: to - (isNaN(from) ? 10 : from) });
+  }
+
+  // ---- Proficiencies ----
+  const profs = group("Proficiencies");
+  const curSaves = Array.isArray(abFm.saves_list) ? abFm.saves_list : [];
+  for (const sv of fd.saves || []) {
+    const cur = curSaves.find((c) => abilityKeyOf(c && c.ability) === abilityKeyOf(sv.ability));
+    if (!cur || !!cur.prof === !!sv.prof) continue;
+    add(profs, `${sv.ability} saving throw: ${sv.prof ? "proficient" : "not proficient"}`, true, { kind: "save", ability: abilityKeyOf(sv.ability), prof: !!sv.prof, mod: sv.mod });
+  }
+  const curSkills = Array.isArray(abFm.skills_list) ? abFm.skills_list : [];
+  const skillState = (s) => (s && s.expertise ? "expertise" : s && s.prof ? "proficient" : "not proficient");
+  for (const sk of fd.skills || []) {
+    const cur = curSkills.find((c) => c && String(c.name).toLowerCase() === String(sk.name).toLowerCase());
+    if (!cur || skillState(cur) === skillState(sk)) continue;
+    add(profs, `${sk.name}: ${skillState(cur)} → ${skillState(sk)}`, true, { kind: "skill", name: sk.name, prof: !!sk.prof, expertise: !!sk.expertise, mod: sk.mod });
+  }
+  const listDiff = (title, curList, newList, kind) => {
+    const cur = (Array.isArray(curList) ? curList : []).map(String);
+    const next = (newList || []).map(String);
+    const lower = (l) => new Set(l.map((x) => x.toLowerCase()));
+    const curSet = lower(cur), nextSet = lower(next);
+    const added = next.filter((x) => !curSet.has(x.toLowerCase()));
+    const removed = cur.filter((x) => !nextSet.has(x.toLowerCase()));
+    if (added.length) add(profs, `${title}: add ${ddbListText(added)}`, true, { kind, op: "add", values: added });
+    if (removed.length) add(profs, `${title}: remove ${ddbListText(removed)} (not on D&D Beyond)`, false, { kind, op: "remove", values: removed });
+  };
+  listDiff("Languages", abFm.languages_list, fd.languages, "languages");
+  listDiff("Special senses", abFm.special_senses_list, fd.specialSenses, "specialSenses");
+  const curImported = mainFm.imported_proficiencies || {};
+  const newImported = snap.importedProficiencies || {};
+  for (const [cat, label] of [["armor", "Armor"], ["weapons", "Weapons"], ["tools", "Tools"]]) {
+    const cur = (curImported[cat] || []).map(String);
+    const next = (newImported[cat] || []).map(String);
+    const added = next.filter((x) => !cur.some((c) => c.toLowerCase() === x.toLowerCase()));
+    const removed = cur.filter((x) => !next.some((n) => n.toLowerCase() === x.toLowerCase()));
+    if (added.length) add(profs, `${label} training: add ${ddbListText(added)}`, true, { kind: "training", cat, op: "add", values: added });
+    if (removed.length) add(profs, `${label} training: remove ${ddbListText(removed)}`, false, { kind: "training", cat, op: "remove", values: removed });
+  }
+
+  // ---- Features (only additions: the sheet also holds homebrew and
+  // hand-added features D&D Beyond doesn't list the same way) ----
+  const feats = group("Features");
+  const curFeatNames = new Set(
+    (featFm.limited_uses || []).flatMap((f) => {
+      const n = String((f && f.name) || "").trim().toLowerCase();
+      return n ? [n, n.replace(/\s*\([^)]*\)\s*$/, "").trim()] : [];
+    })
+  );
+  for (const d of fd.featureDraft || []) {
+    const n = String(d.name || "").trim();
+    const low = n.toLowerCase();
+    if (!n || curFeatNames.has(low) || curFeatNames.has(low.replace(/\s*\([^)]*\)\s*$/, "").trim())) continue;
+    add(feats, `Add ${d.category || "feature"}: ${n}`, true, { kind: "feature", draft: d });
+  }
+
+  // ---- Spells ----
+  const spells = group("Spells");
+  const curSpellLinks = Array.isArray(spellFm.spells) ? spellFm.spells : [];
+  const curSpellNames = new Set(curSpellLinks.map((l) => ddbLinkName(l).toLowerCase()));
+  const ddbSpellNames = [];
+  for (const sel of fd.spellSelections || []) for (const n of sel.spellNames || []) ddbSpellNames.push(n);
+  const ddbSpellSet = new Set(ddbSpellNames.map((n) => n.toLowerCase()));
+  for (const n of ddbSpellNames) if (!curSpellNames.has(n.toLowerCase())) add(spells, `Add ${n}`, true, { kind: "spellAdd", name: n });
+  for (const l of curSpellLinks) {
+    const n = ddbLinkName(l);
+    if (n && !ddbSpellSet.has(n.toLowerCase())) add(spells, `Remove ${n} (not on D&D Beyond)`, false, { kind: "spellRemove", link: l });
+  }
+  const unmatched = snap.unmatchedSpells || [];
+
+  // ---- Inventory ----
+  const inv = group("Inventory");
+  const curItems = Array.isArray(invFm.inventory_list) ? invFm.inventory_list : [];
+  const equippedById = new Map((snap.equippedFlags || []).map((e) => [e.id, e.equipped]));
+  const usedRows = new Set();
+  for (const g of fd.gearItems || []) {
+    const row = curItems.find((r, i) => !usedRows.has(i) && r && String(r.name || "").toLowerCase() === String(g.name).toLowerCase() && usedRows.add(i));
+    const equipped = !!equippedById.get(g.id);
+    if (!row) {
+      add(inv, `Add ${g.name}${Number(g.qty) > 1 ? ` ×${g.qty}` : ""}${equipped ? " (equipped)" : ""}`, true, { kind: "itemAdd", gear: { ...g, equipped } });
+      continue;
+    }
+    if (Number(row.qty ?? 1) !== Number(g.qty ?? 1)) add(inv, `${g.name}: quantity ${row.qty ?? 1} → ${g.qty ?? 1}`, true, { kind: "itemQty", rowId: row.id, name: row.name, qty: Number(g.qty) || 1 });
+    if (!!row.equipped !== equipped) add(inv, `${g.name}: ${equipped ? "equip" : "unequip"}`, true, { kind: "itemEquip", rowId: row.id, name: row.name, equipped });
+  }
+  curItems.forEach((r, i) => {
+    if (!r || usedRows.has(i) || !String(r.name || "").trim()) return;
+    add(inv, `Remove ${r.name} (not on D&D Beyond)`, false, { kind: "itemRemove", rowId: r.id, name: r.name });
+  });
+  const cur = snap.char && snap.char.currencies;
+  if (cur && typeof cur === "object") {
+    const have = invFm.currency || {};
+    const coins = ["pp", "gp", "ep", "sp", "cp"];
+    const next = Object.fromEntries(coins.map((c) => [c, Number(cur[c]) || 0]));
+    const diff = coins.filter((c) => (Number(have[c]) || 0) !== next[c]);
+    if (diff.length) add(inv, `Coins: ${diff.map((c) => `${c} ${Number(have[c]) || 0} → ${next[c]}`).join(", ")}`, true, { kind: "currency", currency: next });
+  }
+
+  // ---- Defenses ----
+  const defs = group("Defenses");
+  const curDefs = Array.isArray(defFm.defenses_active) ? defFm.defenses_active : [];
+  const ddbDefs = [];
+  for (const m of snap.allMods || []) {
+    const type = { resistance: "Resistance", immunity: "Immunity", vulnerability: "Vulnerability" }[m.type];
+    const name = m.friendlySubtypeName || m.subType;
+    if (type && name && !ddbDefs.some((d) => d.name === name && d.type === type)) ddbDefs.push({ name, type });
+  }
+  const sameDef = (a, b) => String(a.name).toLowerCase() === String(b.name).toLowerCase() && a.type === b.type;
+  for (const d of ddbDefs) if (!curDefs.some((c) => c && sameDef(c, d))) add(defs, `Add ${d.type}: ${d.name}`, true, { kind: "defAdd", def: d });
+  for (const c of curDefs) {
+    if (c && c.name && !ddbDefs.some((d) => sameDef(c, d))) add(defs, `Remove ${c.type || ""}: ${c.name} (not on D&D Beyond)`.replace(" : ", ": "), false, { kind: "defRemove", def: c });
+  }
+
+  return { groups: groups.filter((g) => g.items.length), unmatchedSpells: unmatched };
+}
+
+async function applyDdbRefreshChanges(app, mainFile, snap, picked) {
+  const of = (kind) => picked.filter((c) => c.kind === kind);
+  const fd = snap.formData;
+  const newLevel = (of("main").find((c) => c.key === "level") || {}).to;
+
+  // ---- Main note ----
+  let mainResult = null;
+  await app.fileManager.processFrontMatter(mainFile, (fm) => {
+    for (const c of of("main")) fm[c.key] = c.key === "level" || c.key === "armor_class" ? Number(c.to) || c.to : c.to;
+    for (const c of of("hpmax")) {
+      const oldMax = Number(fm.hp_max) || 0;
+      fm.hp_max = c.to;
+      fm.hp_current = Math.max(0, Math.min(c.to, (Number(fm.hp_current) || 0) + (c.to - oldMax)));
+    }
+    const training = of("training");
+    if (training.length) {
+      const ip = { armor: [], weapons: [], tools: [], ...(fm.imported_proficiencies || {}) };
+      for (const c of training) {
+        const list = (ip[c.cat] || []).map(String);
+        if (c.op === "add") ip[c.cat] = [...list, ...c.values.filter((v) => !list.some((x) => x.toLowerCase() === v.toLowerCase()))];
+        else ip[c.cat] = list.filter((x) => !c.values.some((v) => v.toLowerCase() === x.toLowerCase()));
+      }
+      fm.imported_proficiencies = ip;
+    }
+    if (snap.char && snap.char.id) fm.dndbeyond_id = snap.char.id;
+    mainResult = fm;
+  });
+  app.workspace.trigger("dnd-sheet:main-file-changed", mainFile.path, mainResult);
+
+  // ---- Abilities companion ----
+  const abKinds = ["ab", "score", "save", "skill", "languages", "specialSenses"];
+  if (picked.some((c) => abKinds.includes(c.kind))) {
+    const abFile = await ensureAbilitiesSubFile(app, mainFile);
+    let abResult = null;
+    await app.fileManager.processFrontMatter(abFile, (fm) => {
+      for (const c of of("ab")) fm[c.key] = c.to;
+      // Scores move by the difference, so saves / skills / passives /
+      // Initiative follow along (and recorded item bonuses stay valid).
+      for (const c of of("score")) shiftAbilityScore(fm, c.key, c.delta);
+      if (Array.isArray(fm.saves_list)) {
+        for (const c of of("save")) {
+          const sv = fm.saves_list.find((s) => s && abilityKeyOf(s.ability) === c.ability);
+          if (!sv) continue;
+          sv.prof = c.prof;
+          sv.mod = c.mod;
+        }
+        fm.saves_list = fm.saves_list;
+      }
+      if (Array.isArray(fm.skills_list)) {
+        for (const c of of("skill")) {
+          const sk = fm.skills_list.find((s) => s && String(s.name).toLowerCase() === String(c.name).toLowerCase());
+          if (!sk) continue;
+          const delta = parseSignedNumber(c.mod) - parseSignedNumber(sk.mod);
+          sk.prof = c.prof;
+          sk.expertise = c.expertise;
+          sk.mod = c.mod;
+          // The passive sense built on this skill moves with it.
+          if (delta && Array.isArray(fm.senses_list)) {
+            for (const se of fm.senses_list) {
+              const info = se && PASSIVE_SENSE_INFO[se.name];
+              if (info && info.skill.toLowerCase() === String(c.name).toLowerCase() && !isNaN(Number(se.value))) se.value = Number(se.value) + delta;
+            }
+            fm.senses_list = fm.senses_list;
+          }
+        }
+        fm.skills_list = fm.skills_list;
+      }
+      for (const [kind, key] of [["languages", "languages_list"], ["specialSenses", "special_senses_list"]]) {
+        for (const c of of(kind)) {
+          const list = (Array.isArray(fm[key]) ? fm[key] : []).map(String);
+          if (c.op === "add") fm[key] = [...list, ...c.values.filter((v) => !list.some((x) => x.toLowerCase() === v.toLowerCase()))];
+          else fm[key] = list.filter((x) => !c.values.some((v) => v.toLowerCase() === x.toLowerCase()));
+        }
+      }
+      abResult = fm;
+    });
+    refreshAbilityTrackers(app, mainFile, abResult);
+  }
+
+  // ---- Features ----
+  const newFeats = of("feature");
+  if (newFeats.length) {
+    const ctx = usesFormulaCtx(app, mainFile, newLevel != null ? Number(newLevel) : undefined);
+    if (fd.classNames && fd.classNames.length) ctx.classText = fd.classNames.join(" / ");
+    if (fd.classLevels && Object.keys(fd.classLevels).length) ctx.classLevels = fd.classLevels;
+    const entries = newFeats.map(({ draft: d }) => ({
+      name: String(d.name).trim(),
+      description: d.description || "",
+      max: resourceMaxFor(d.name, ctx) ?? (Number(d.max) || 0),
+      ...(resourceFormulaFor(d.name) ? { max_formula: resourceFormulaFor(d.name) } : {}),
+      used: 0,
+      rest: resourceRestFor(d.name) || d.rest || "Long",
+      pool: resourcePoolFor(d.name) || !!d.pool,
+      category: d.category || "Class Feature",
+    }));
+    const featuresFile = await ensureFeaturesSubFile(app, mainFile);
+    let ffmResult = null;
+    await app.fileManager.processFrontMatter(featuresFile, (ffm) => {
+      ffm.limited_uses = [...(ffm.limited_uses || []), ...entries];
+      ffmResult = ffm;
+    });
+    try {
+      await refreshLiveFeaturesTrackers(mainFile.path, ffmResult);
+    } catch (e) {
+      // Open sheets catch up on their next render.
+    }
+    await applyFeatureSideEffects(app, mainFile, entries.map((e) => ({ name: e.name, chosen: [] })), newLevel != null ? Number(newLevel) : undefined);
+  }
+
+  // ---- Spells ----
+  if (of("spellAdd").length || of("spellRemove").length) {
+    const spellsFile = await ensureSpellsSubFile(app, mainFile);
+    await app.fileManager.processFrontMatter(spellsFile, (sfm) => {
+      const removeSet = new Set(of("spellRemove").map((c) => c.link));
+      const list = (sfm.spells || []).filter((l) => !removeSet.has(l));
+      const have = new Set(list.map((l) => ddbLinkName(l).toLowerCase()));
+      for (const c of of("spellAdd")) if (!have.has(c.name.toLowerCase())) list.push(`[[${c.name}]]`);
+      sfm.spells = list;
+    });
+  }
+
+  // ---- Inventory + coins ----
+  const invKinds = ["itemAdd", "itemQty", "itemEquip", "itemRemove", "currency"];
+  if (picked.some((c) => invKinds.includes(c.kind))) {
+    const invFile = await ensureInventorySubFile(app, mainFile);
+    let items = null;
+    await app.fileManager.processFrontMatter(invFile, (ifm) => {
+      const sameRow = (r, c) => r && (c.rowId ? r.id === c.rowId : String(r.name) === String(c.name));
+      let list = Array.isArray(ifm.inventory_list) ? ifm.inventory_list : [];
+      for (const c of of("itemQty")) {
+        const r = list.find((x) => sameRow(x, c));
+        if (r) r.qty = c.qty;
+      }
+      for (const c of of("itemEquip")) {
+        const r = list.find((x) => sameRow(x, c));
+        if (r) r.equipped = c.equipped;
+      }
+      const removing = of("itemRemove");
+      list = list.filter((r) => !removing.some((c) => sameRow(r, c)));
+      for (const c of of("itemAdd")) {
+        const g = c.gear;
+        list.push({ id: genId(), name: g.name, weight: g.weight ?? "", qty: g.qty ?? 1, cost: g.cost ?? "", equipped: !!g.equipped, item_link: g.item_link || "" });
+      }
+      ifm.inventory_list = list;
+      for (const c of of("currency")) ifm.currency = { ...(ifm.currency || {}), ...c.currency };
+      items = list;
+    });
+    // Recomputes weapon attacks, AC and item ability bonuses from what's
+    // now equipped (and refreshes the Actions tab).
+    await resyncInventoryEffects(app, mainFile, items);
+  }
+
+  // ---- Defenses ----
+  if (of("defAdd").length || of("defRemove").length) {
+    const defFile = await ensureCharacterFile(app, mainFile, "Defenses", "---\ncssclasses:\n  - dnd-sheet\ndefenses_active: []\n---\n");
+    await app.fileManager.processFrontMatter(defFile, (dfm) => {
+      const same = (a, b) => String(a.name).toLowerCase() === String(b.name).toLowerCase() && a.type === b.type;
+      let list = (dfm.defenses_active || []).filter((d) => !of("defRemove").some((c) => same(d, c.def)));
+      for (const c of of("defAdd")) if (!list.some((d) => same(d, c.def))) list.push(c.def);
+      dfm.defenses_active = list;
+    });
+  }
+
+  // Feature uses that follow the level (Rage, Lucky, ...) catch up.
+  if (newLevel != null || newFeats.length || of("score").length) {
+    try {
+      await syncFormulaUses(app, mainFile, newLevel != null ? Number(newLevel) : undefined);
+    } catch (e) {
+      // Runs again on the next metadata change anyway.
+    }
+  }
+}
+
+// Asks once for a character's D&D Beyond link when the sheet wasn't
+// imported from there. ask() resolves to the text, or "" when cancelled.
+class DdbLinkModal extends Modal {
+  constructor(app, characterName) {
+    super(app);
+    this.characterName = characterName;
+    this.value = "";
+    this.resolve = null;
+  }
+  ask() {
+    return new Promise((resolve) => {
+      this.resolve = resolve;
+      this.open();
+    });
+  }
+  onOpen() {
+    const { contentEl } = this;
+    contentEl.empty();
+    this.modalEl.addClass("dnd-ddb-link-modal");
+    contentEl.createEl("h3", { text: "Refresh from D&D Beyond" });
+    contentEl.createEl("p", {
+      cls: "setting-item-description",
+      text: `${this.characterName} isn't linked to a D&D Beyond character yet. Paste its D&D Beyond link or character ID. The character must be set to Public on D&D Beyond.`,
+    });
+    const input = contentEl.createEl("input", { type: "text", cls: "dnd-ddb-link-input", attr: { placeholder: "https://www.dndbeyond.com/characters/12345678" } });
+    input.style.width = "100%";
+    const btns = contentEl.createEl("div", { cls: "dnd-export-buttons" });
+    btns.createEl("button", { text: "Cancel" }).onclick = () => this.close();
+    const go = btns.createEl("button", { text: "Continue", cls: "mod-cta" });
+    const submit = () => {
+      this.value = input.value.trim();
+      this.close();
+    };
+    go.onclick = submit;
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") submit();
+    });
+    setTimeout(() => input.focus(), 0);
+  }
+  onClose() {
+    this.contentEl.empty();
+    if (this.resolve) this.resolve(this.value);
+    this.resolve = null;
+  }
+}
+
+// The review window: every difference with a checkbox, grouped like the
+// sheet's own tabs. Apply writes only the ticked ones.
+class DdbRefreshModal extends Modal {
+  constructor(app, mainFile, snap, changes, onDone) {
+    super(app);
+    this.mainFile = mainFile;
+    this.snap = snap;
+    this.changes = changes;
+    this.onDone = onDone;
+  }
+  onOpen() {
+    const { contentEl } = this;
+    contentEl.empty();
+    this.modalEl.addClass("dnd-ddb-refresh-modal");
+    const name = (this.snap.char && this.snap.char.name) || this.mainFile.basename;
+    contentEl.createEl("h3", { text: `Refresh from D&D Beyond: ${name}` });
+    const groups = this.changes.groups || [];
+    const unmatched = this.changes.unmatchedSpells || [];
+    if (!groups.length) {
+      contentEl.createEl("p", { text: "This sheet already matches D&D Beyond. Nothing to change." });
+    } else {
+      contentEl.createEl("p", {
+        cls: "setting-item-description",
+        text: "Tick what to take from D&D Beyond. Removals start unticked. Current HP, spent uses and slots, conditions and notes stay as they are.",
+      });
+    }
+    const boxes = [];
+    const list = contentEl.createEl("div", { cls: "dnd-ddb-refresh-list" });
+    for (const g of groups) {
+      const sec = list.createEl("div", { cls: "dnd-ddb-refresh-group" });
+      const head = sec.createEl("label", { cls: "dnd-ddb-refresh-group-head" });
+      const all = head.createEl("input", { type: "checkbox" });
+      head.createEl("span", { text: g.title });
+      const rows = [];
+      for (const item of g.items) {
+        const row = sec.createEl("label", { cls: "dnd-ddb-refresh-row" });
+        const cb = row.createEl("input", { type: "checkbox" });
+        cb.checked = !!item.checked;
+        row.createEl("span", { text: item.label });
+        boxes.push({ cb, item });
+        rows.push(cb);
+      }
+      const syncAll = () => {
+        const n = rows.filter((r) => r.checked).length;
+        all.checked = n === rows.length;
+        all.indeterminate = n > 0 && n < rows.length;
+      };
+      for (const r of rows) r.addEventListener("change", syncAll);
+      all.addEventListener("change", () => {
+        for (const r of rows) r.checked = all.checked;
+        syncAll();
+      });
+      syncAll();
+    }
+    if (unmatched.length) {
+      const note = contentEl.createEl("details", { cls: "dnd-ddb-refresh-unmatched" });
+      note.createEl("summary", { text: `${unmatched.length} spell${unmatched.length === 1 ? "" : "s"} on D&D Beyond with no spell note in this vault (not added)` });
+      const ul = note.createEl("ul");
+      for (const s of unmatched) ul.createEl("li", { text: s });
+    }
+    const btns = contentEl.createEl("div", { cls: "dnd-export-buttons" });
+    btns.createEl("button", { text: groups.length ? "Cancel" : "Close" }).onclick = () => this.close();
+    if (!groups.length) return;
+    const apply = btns.createEl("button", { text: "Apply", cls: "mod-cta" });
+    apply.onclick = async () => {
+      const picked = boxes.filter((b) => b.cb.checked).map((b) => b.item);
+      if (!picked.length) {
+        this.close();
+        return;
+      }
+      apply.disabled = true;
+      apply.setText("Applying…");
+      try {
+        await applyDdbRefreshChanges(this.app, this.mainFile, this.snap, picked);
+        new Notice(`Updated ${name} from D&D Beyond (${picked.length} change${picked.length === 1 ? "" : "s"}).`);
+      } catch (e) {
+        new Notice(`Couldn't finish the refresh: ${(e && e.message) || e}`, 8000);
+      }
+      this.close();
+      if (this.onDone) {
+        try {
+          await this.onDone();
+        } catch (e) {
+          // The sheet redraws on its next render anyway.
+        }
+      }
+    };
+  }
+  onClose() {
+    this.contentEl.empty();
+  }
+}
+
 class ExportChoiceModal extends Modal {
   constructor(app, handlers) {
     super(app);
@@ -26440,7 +27012,12 @@ tags:
   // Beyond character importer" comment block above ensureInventorySubFile
   // for the field-path/formula sourcing. Called from the new "Import from
   // D&D Beyond" section in Dnd2024SettingTab.
-  async importFromDndBeyond(idOrUrl) {
+  // opts.snapshotOnly (v1.11.7, Refresh from D&D Beyond): fetch and read the
+  // character exactly like an import does, but return what an import would
+  // write instead of creating a new sheet - see OverviewTracker's
+  // refreshFromDndBeyond. Returns undefined when the fetch failed (a Notice
+  // already said why).
+  async importFromDndBeyond(idOrUrl, opts) {
     const id = extractDdbCharacterId(idOrUrl);
     if (!id) {
       new Notice("That doesn't look like a D&D Beyond character URL or ID.");
@@ -26675,6 +27252,10 @@ tags:
       spellSelections: matchedSpellNames.length ? [{ spellNames: matchedSpellNames }] : [],
       gearItems,
     };
+
+    if (opts && opts.snapshotOnly) {
+      return { char, formData, allMods, importedProficiencies, equippedFlags, unmatchedSpells };
+    }
 
     let newFile;
     try {

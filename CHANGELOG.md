@@ -2,6 +2,19 @@
 
 All notable changes to One DnD Character Sheet. Newest first.
 
+## 1.11.7 – 2026-12-07
+### Added
+- **Refresh from D&D Beyond.** Pulls the character's latest version from D&D Beyond and shows what changed before anything is written:
+  - level, class, subclass, species, background, Armor Class and max HP;
+  - ability scores, saving throw and skill proficiencies (Expertise included), languages, special senses and armor / weapon / tool training;
+  - new features, spells, items, coins and resistances, plus quantity and equipped changes.
+
+  Tick what to take and click **Apply**. Anything that would *remove* something from the sheet (a spell, an item, a language) starts unticked, because the sheet may hold things D&D Beyond doesn't know about. Current HP moves only by the change in max HP; spent uses and slots, conditions, notes and backstory are never touched.
+  - Characters imported from D&D Beyond refresh straight away. Others ask once for their D&D Beyond link; the character must be set to Public there.
+  - Spells with no spell note in the vault are listed but not added.
+### Changed
+- **Character menu.** The Overview card's Export / Update Character Sheet / Level Up buttons are now one **☰** button in the same spot, bottom left of the card. It opens a menu with Update Character Sheet, Level Up, Export and Refresh from D&D Beyond (a dropdown on desktop, a bottom sheet on a phone).
+
 ## 1.11.6 – 2026-12-07
 ### Added
 - **Counters for class resources** (#7). These features now get Uses boxes on the Features tab, and the number follows the level in that class:
