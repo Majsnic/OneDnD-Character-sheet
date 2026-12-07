@@ -2692,8 +2692,36 @@ const FEATURE_RESOURCE_DEFS = {
   // Font of Inspiration (Bard 5) makes them come back on a Short Rest too.
   "bardic inspiration": { formula: "mod:cha", max: (ctx) => usesFormulaMax("mod:cha", ctx), rest: "Long", shortRestFromClass: ["Bard", 5], exactOnly: true },
   "bardic inspiration (d6)": { formula: "mod:cha", max: (ctx) => usesFormulaMax("mod:cha", ctx), rest: "Long", shortRestFromClass: ["Bard", 5] },
-  "second wind": { max: () => 2, rest: "Short" },
-  "action surge": { max: (ctx) => (Number(ctx.level) >= 17 ? 2 : 1), rest: "Short" },
+  // ---- Class resources that follow the level in ONE class (v1.11.6) ----
+  // "table:<Class>:<level>=<uses>,..." picks the uses for the highest row
+  // the class level has reached; "class:<Class>" is that class level
+  // itself. Both are worked out by usesFormulaMax from the character's
+  // own class level (class_levels for a multiclass), so a Fighter 3 /
+  // Barbarian 2 gets the Barbarian 2 number of Rages, not a level-5 one.
+  // `ruleRest` lets syncFormulaUses put the right rest on entries that
+  // older versions saved with the default "Long". `shortRegainOne` = the
+  // 2024 "regain one expended use on a Short Rest, all on a Long Rest"
+  // wording (see HpTracker's Short Rest button). `upgradeNotes` = the
+  // level-up entries "X (2 uses)" / "X (3 uses)" are only reminders that
+  // the count went up; they don't get a second counter of their own (see
+  // isUsesUpgradeNote).
+  "second wind": { formula: "table:Fighter:1=2,4=3,10=4", max: (ctx) => usesFormulaMax("table:Fighter:1=2,4=3,10=4", ctx), rest: "Long", shortRegainOne: true, ruleRest: true },
+  "action surge": { formula: "table:Fighter:2=1,17=2", max: (ctx) => usesFormulaMax("table:Fighter:2=1,17=2", ctx), rest: "Short", ruleRest: true, upgradeNotes: true },
+  "indomitable": { formula: "table:Fighter:9=1,13=2,17=3", max: (ctx) => usesFormulaMax("table:Fighter:9=1,13=2,17=3", ctx), rest: "Long", ruleRest: true, upgradeNotes: true },
+  "rage": { formula: "table:Barbarian:1=2,3=3,6=4,12=5,17=6", max: (ctx) => usesFormulaMax("table:Barbarian:1=2,3=3,6=4,12=5,17=6", ctx), rest: "Long", shortRegainOne: true, ruleRest: true },
+  "channel divinity": { formula: "table:Cleric:2=2,6=3,18=4;Paladin:3=2,11=3", max: (ctx) => usesFormulaMax("table:Cleric:2=2,6=3,18=4;Paladin:3=2,11=3", ctx), rest: "Long", shortRegainOne: true, ruleRest: true, upgradeNotes: true },
+  "wild shape": { formula: "table:Druid:2=2,6=3,17=4", max: (ctx) => usesFormulaMax("table:Druid:2=2,6=3,17=4", ctx), rest: "Long", shortRegainOne: true, ruleRest: true },
+  // Focus Points (Monk's Focus) and Sorcery Points (Font of Magic): a pool
+  // equal to the Monk / Sorcerer level, spent a few at a time.
+  "monk's focus": { formula: "class:Monk", max: (ctx) => usesFormulaMax("class:Monk", ctx), rest: "Short", pool: true, ruleRest: true },
+  "focus points": { formula: "class:Monk", max: (ctx) => usesFormulaMax("class:Monk", ctx), rest: "Short", pool: true, ruleRest: true },
+  "font of magic": { formula: "class:Sorcerer", max: (ctx) => usesFormulaMax("class:Sorcerer", ctx), rest: "Long", pool: true, ruleRest: true },
+  "sorcery points": { formula: "class:Sorcerer", max: (ctx) => usesFormulaMax("class:Sorcerer", ctx), rest: "Long", pool: true, ruleRest: true },
+  // Once per day (Long Rest), even though both are used at the end of a
+  // Short Rest.
+  "arcane recovery": { formula: "table:Wizard:1=1", max: (ctx) => usesFormulaMax("table:Wizard:1=1", ctx), rest: "Long", ruleRest: true },
+  "natural recovery": { formula: "table:Druid:1=1", max: (ctx) => usesFormulaMax("table:Druid:1=1", ctx), rest: "Long", ruleRest: true },
+  "circle spells & natural recovery": { formula: "table:Druid:1=1", max: (ctx) => usesFormulaMax("table:Druid:1=1", ctx), rest: "Long", ruleRest: true },
   // Strictly speaking this scales with Paladin level specifically, not
   // total character level - using ctx.level (always total level at every
   // call site) is a deliberate simplification, same as Favored Enemy
@@ -2712,7 +2740,20 @@ const FEATURE_RESOURCE_DEFS = {
 // buildHomebrewMechanicDefs from "Limited-use resource" mechanics set up in
 // the Homebrew Content wizards) only when no built-in entry matches - same
 // "built-in always wins on a name collision" rule as findFeatureChoiceDef.
+// "Channel Divinity (2 uses)", "Indomitable (3 uses)", "Action Surge (2
+// uses)": the level-up reminder that a built-in resource's count went up.
+// The base entry's counter already follows the class level, so these get
+// no counter (and no Actions-tab row) of their own - otherwise the uses
+// would be counted twice.
+function isUsesUpgradeNote(rawName) {
+  const lower = String(rawName || "").trim().toLowerCase();
+  const m = /^(.*?)\s*\((\d+)\s+uses?\)$/.exec(lower);
+  if (!m || Number(m[2]) < 2) return false;
+  const base = FEATURE_RESOURCE_DEFS[m[1].trim()];
+  return !!(base && base.upgradeNotes);
+}
 function findResourceDef(rawName) {
+  if (isUsesUpgradeNote(rawName)) return null;
   const lower = String(rawName || "").trim().toLowerCase();
   const stripped = lower.replace(/\s*\([^)]*\)\s*$/, "").trim();
   const hb = HOMEBREW.resourceDefs || {};
@@ -2756,7 +2797,70 @@ function usesFormulaMax(formula, ctx) {
     const mod = isNaN(score) ? 0 : Math.floor((score - 10) / 2);
     return Math.max(1, mod);
   }
+  // "class:<Class>" - the level in that class.
+  m = /^class:(.+)$/.exec(f);
+  if (m) {
+    const cl = classLevelFromCtx(ctx, m[1]);
+    return cl == null ? null : cl;
+  }
+  // "table:<Class>:<lvl>=<n>,...[;<Class>:...]" - uses by class level.
+  // With several classes listed (Channel Divinity: Cleric or Paladin), the
+  // best one the character has wins. null = the character has none of
+  // them, so the saved number is left alone.
+  m = /^table:(.+)$/.exec(f);
+  if (m) {
+    let best = null;
+    for (const seg of m[1].split(";")) {
+      const idx = seg.indexOf(":");
+      if (idx < 0) continue;
+      const cl = classLevelFromCtx(ctx, seg.slice(0, idx));
+      if (cl == null) continue;
+      let val = 0;
+      for (const pair of seg.slice(idx + 1).split(",")) {
+        const [lv, n] = pair.split("=").map((x) => Number(x));
+        if (!isNaN(lv) && !isNaN(n) && cl >= lv) val = n;
+      }
+      best = best == null ? val : Math.max(best, val);
+    }
+    return best;
+  }
   return null;
+}
+// Level in one class, from a usesFormulaCtx-style ctx. A single-class
+// character's class level is their total level; a multiclass one's comes
+// from class_levels in the Abilities companion. Callers that only pass
+// { level } (the Create Character / Level Up wizards) are treated as
+// single-class; syncFormulaUses corrects a multiclass number right after.
+// null = the character doesn't have that class.
+function classLevelFromCtx(ctx, className) {
+  const want = String(className || "").trim().toLowerCase();
+  const total = Math.max(1, Number(ctx && ctx.level) || 1);
+  const classes = String((ctx && ctx.classText) || "").split("/").map((c) => c.trim()).filter(Boolean);
+  if (!classes.length) return total;
+  const match = classes.find((c) => c.toLowerCase() === want);
+  if (!match) return null;
+  if (classes.length === 1) return total;
+  const levels = (ctx && ctx.classLevels) || {};
+  const key = Object.keys(levels).find((k) => k.toLowerCase() === want);
+  return Math.max(1, Number(key ? levels[key] : NaN) || 1);
+}
+// The class name(s) a class/table formula follows, for its badge.
+function usesFormulaClassNames(formula) {
+  const f = String(formula || "").trim();
+  let m = /^class:(.+)$/i.exec(f);
+  if (m) return [m[1].trim()];
+  m = /^table:(.+)$/i.exec(f);
+  if (m) return m[1].split(";").map((seg) => seg.split(":")[0].trim()).filter(Boolean);
+  return [];
+}
+// Rest rule for an entry: the 2024 "regain one expended use on a Short
+// Rest, all of them on a Long Rest" features (Rage, Channel Divinity,
+// Wild Shape, Second Wind). A player who picked their own fixed number
+// keeps their own rest too.
+function regainsOneOnShortRest(item) {
+  if (!item || item.max_formula === "fixed") return false;
+  const def = findResourceDef(item.name);
+  return !!(def && def.shortRegainOne);
 }
 // Short label shown next to a feature's Uses boxes.
 function usesFormulaShort(formula) {
@@ -2767,6 +2871,8 @@ function usesFormulaShort(formula) {
   if (m1) return `level × ${m1[1]}`;
   const m2 = /^mod:(\w+)$/.exec(f);
   if (m2) return `${m2[1].toUpperCase()} mod`;
+  const classNames = usesFormulaClassNames(f);
+  if (classNames.length) return `${classNames.map((c) => c.charAt(0).toUpperCase() + c.slice(1)).join(" / ")} level`;
   return "";
 }
 function usesFormulaCtx(app, mainFile, levelOverride) {
@@ -2785,6 +2891,7 @@ function entryUsesFormula(item) {
 }
 function entryRestFromRules(item, ctx) {
   const def = findResourceDef(item && item.name);
+  if (def && def.ruleRest && !def.shortRestFromClass && !(item && item.max_formula && item.max_formula !== def.formula)) return def.rest;
   if (!def || !def.shortRestFromClass) return null;
   const [cls, lvl] = def.shortRestFromClass;
   const classes = String(ctx.classText || "").split(" / ").map((c) => c.trim()).filter(Boolean);
@@ -2809,7 +2916,11 @@ async function syncFormulaUses(app, mainFile, levelOverride) {
     if (max == null) return null;
     const rest = entryRestFromRules(item, ctx);
     const next = { max, used: Math.min(Number(item.used) || 0, max), max_formula: formula, rest: rest || item.rest || "Long" };
-    const same = Number(item.max) === next.max && (Number(item.used) || 0) === next.used && item.max_formula === next.max_formula && (item.rest || "Long") === next.rest;
+    // Focus Points / Sorcery Points saved by an older version as a row of
+    // checkboxes become a -/+ pool, like Lay on Hands.
+    const def = findResourceDef(item.name);
+    if (def && def.pool && !item.pool && !item.max_formula) next.pool = true;
+    const same = Number(item.max) === next.max && (Number(item.used) || 0) === next.used && item.max_formula === next.max_formula && (item.rest || "Long") === next.rest && !next.pool;
     return same ? null : next;
   };
   const cached = ((app.metadataCache.getFileCache(featuresFile) || {}).frontmatter || {}).limited_uses || [];
@@ -2845,6 +2956,7 @@ async function syncFormulaUses(app, mainFile, levelOverride) {
             a.max = next.max;
             a.used = Math.min(Number(a.used) || 0, next.max);
             a.rest = next.rest;
+            if (next.pool) a.pool = true;
           }
           resultAcFm = acfm;
         });
@@ -2921,13 +3033,10 @@ function resourcePoolFor(rawName) {
 //
 // Best-effort/not exhaustive, same spirit as every other hand-compiled
 // table in this file - plenty of other class/subclass features are also
-// action-economy triggers (Rage, Wild Shape, Channel Divinity and its many
-// subclass options, Flurry of Blows, etc.) but were left out here either
-// because this plugin doesn't track their uses at all yet (Rage, Wild
-// Shape - no FEATURE_RESOURCE_DEFS entry to hang an Actions row's Uses
-// checkboxes on) or because their actual action type/effect varies too
-// much by subclass option to give one fixed answer (Channel Divinity).
-// Add more entries here as they come up.
+// action-economy triggers (Flurry of Blows, the many Channel Divinity
+// subclass options, etc.) and are left out. Rage, Wild Shape and Channel
+// Divinity itself were added in v1.11.6 (GitHub #7), once they had
+// FEATURE_RESOURCE_DEFS entries for their Uses. Add more as they come up.
 const FEATURE_ACTION_DEFS = {
   "second wind": { actionType: "Bonus Action", damageType: "Healing" },
   "action surge": { actionType: "Other" },
@@ -2947,8 +3056,15 @@ const FEATURE_ACTION_DEFS = {
   "lay on hands": { actionType: "Other", damageType: "Healing" },
   "divine sense": { actionType: "Action" },
   "cunning action": { actionType: "Bonus Action" },
+  // v1.11.6 (GitHub #7): Rage and Wild Shape are Bonus Actions; Channel
+  // Divinity's cost depends on the option used, so it's "Other" like
+  // Action Surge. Their Uses come from FEATURE_RESOURCE_DEFS above.
+  "rage": { actionType: "Bonus Action" },
+  "wild shape": { actionType: "Bonus Action" },
+  "channel divinity": { actionType: "Other" },
 };
 function findFeatureActionDef(rawName) {
+  if (isUsesUpgradeNote(rawName)) return null;
   const lower = String(rawName || "").trim().toLowerCase();
   if (FEATURE_ACTION_DEFS[lower]) return FEATURE_ACTION_DEFS[lower];
   const stripped = lower.replace(/\s*\([^)]*\)\s*$/, "").trim();
@@ -6092,17 +6208,34 @@ class HpTracker extends MarkdownRenderChild {
         "Features",
         "---\ncssclasses:\n  - dnd-sheet\nlimited_uses: []\n---\n"
       );
+      // Rage, Channel Divinity, Wild Shape and Second Wind (2024) give
+      // back ONE expended use on a Short Rest - see regainsOneOnShortRest.
+      const shortRestUses = (u) => {
+        if (u.rest === "Short") return { ...u, used: 0 };
+        if (regainsOneOnShortRest(u) && (Number(u.used) || 0) > 0) return { ...u, used: (Number(u.used) || 0) - 1 };
+        return u;
+      };
+      let resultFfm;
       await this.app.fileManager.processFrontMatter(featuresFile, (fm) => {
-        fm.limited_uses = (fm.limited_uses || []).map((u) => (u.rest === "Short" ? { ...u, used: 0 } : u));
+        fm.limited_uses = (fm.limited_uses || []).map(shortRestUses);
+        resultFfm = fm;
       });
 
       const actionsFile = await this.ensureCompanionFile(
         "Actions",
         "---\ncssclasses:\n  - dnd-sheet\nactions_list: []\n---\n"
       );
+      let resultAcFm;
       await this.app.fileManager.processFrontMatter(actionsFile, (fm) => {
-        fm.actions_list = (fm.actions_list || []).map((a) => (a.max && a.rest === "Short" ? { ...a, used: 0 } : a));
+        fm.actions_list = (fm.actions_list || []).map((a) => (!a.max ? a : a.source === "feature-linked" || a.rest === "Short" ? shortRestUses(a) : a));
+        resultAcFm = fm;
       });
+      try {
+        await refreshLiveFeaturesTrackers(file.path, resultFfm);
+        await refreshLiveActionsTrackers(file.path, resultAcFm);
+      } catch (e) {
+        // Open tabs catch up on their next render.
+      }
 
       await this.render();
     };
@@ -9268,8 +9401,17 @@ function buildUsesFormulaPicker(parent, item) {
     const opt = select.createEl("option", { text: label });
     opt.value = value;
   }
+  // A built-in class-level rule (Rage, Channel Divinity, Focus Points...)
+  // isn't one of the general choices above: offer it as its own option so
+  // saving the dialog keeps it instead of freezing the number.
+  const builtIn = resourceFormulaFor(item && item.name);
+  for (const f of [current, builtIn]) {
+    if (!f || !usesFormulaClassNames(f).length || Array.from(select.options).some((o) => o.value === f)) continue;
+    const opt = select.createEl("option", { text: usesFormulaShort(f) });
+    opt.value = f;
+  }
   const levelX = /^level_x:(\d+)$/.exec(current);
-  select.value = levelX ? "level_x" : USES_FORMULA_CHOICES.some(([v]) => v === current) ? current : "fixed";
+  select.value = levelX ? "level_x" : Array.from(select.options).some((o) => o.value === current) ? current : "fixed";
   const numberInput = parent.createEl("input", { type: "text", cls: "action-modal-narrow" });
   numberInput.value = levelX ? levelX[1] : String((item && item.max) || 0);
   const sync = () => {
@@ -9490,7 +9632,7 @@ class FeaturesTracker extends MarkdownRenderChild {
             await this.render(resultFm);
           };
           const poolFormula = usesFormulaShort(entryUsesFormula(item));
-          pool.createEl("div", { cls: "feature-pool-caption", text: `ⓘ Resets on ${item.rest || "Long"} Rest${poolFormula ? ` · max = ${poolFormula}` : ""}` });
+          pool.createEl("div", { cls: "feature-pool-caption", text: `ⓘ Resets on ${item.rest || "Long"} Rest${regainsOneOnShortRest(item) ? " (1 back on a Short Rest)" : ""}${poolFormula ? ` · max = ${poolFormula}` : ""}` });
         } else {
           const usesRow = entry.createEl("div", { cls: "spell-slots-row feature-row" });
           usesRow.createEl("span", { cls: "spell-slots-label", text: "Uses" });
@@ -9512,6 +9654,7 @@ class FeaturesTracker extends MarkdownRenderChild {
             };
           }
           usesRow.createEl("span", { cls: "feature-rest-badge", text: item.rest });
+          if (regainsOneOnShortRest(item)) usesRow.createEl("span", { cls: "feature-rest-badge", text: "+1 Short", attr: { title: "Regain one expended use on a Short Rest, all of them on a Long Rest" } });
           const formulaText = usesFormulaShort(entryUsesFormula(item));
           if (formulaText) usesRow.createEl("span", { cls: "feature-rest-badge feature-formula-badge", text: `= ${formulaText}`, attr: { title: "Number of uses follows this automatically" } });
         }
@@ -10104,6 +10247,7 @@ class ActionsTracker extends MarkdownRenderChild {
         };
       }
       usesRow.createEl("span", { cls: "feature-rest-badge", text: item.rest });
+      if (item.source === "feature-linked" && regainsOneOnShortRest(item)) usesRow.createEl("span", { cls: "feature-rest-badge", text: "+1 Short", attr: { title: "Regain one expended use on a Short Rest, all of them on a Long Rest" } });
     }
   }
 
@@ -21231,7 +21375,11 @@ function atlasUsesText(entry) {
   if (max <= 0) return "";
   const used = Math.min(Number(entry.used) || 0, max);
   const rest = atlasText(entry.rest);
-  return `${max - used}/${max}${rest ? ` per ${rest} Rest` : ""}`;
+  // Atlas' own Short rest button can only refill a counter completely, so
+  // "one back on a Short Rest" features stay Long Rest counters there and
+  // just say so.
+  const oneBack = regainsOneOnShortRest(entry) ? ", 1 back on a Short Rest" : "";
+  return `${max - used}/${max}${rest ? ` per ${rest} Rest${oneBack}` : ""}`;
 }
 
 function atlasCounter(entry) {

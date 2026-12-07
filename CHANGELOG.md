@@ -2,6 +2,23 @@
 
 All notable changes to One DnD Character Sheet. Newest first.
 
+## 1.11.6 – 2026-12-07
+### Added
+- **Counters for class resources** (#7). These features now get Uses boxes on the Features tab, and the number follows the level in that class:
+  - **Rage** (Barbarian): 2 / 3 / 4 / 5 / 6 at levels 1 / 3 / 6 / 12 / 17. It also has a row in the Actions tab's Bonus Actions, like Lay on Hands.
+  - **Channel Divinity**: Cleric 2 / 3 / 4 at levels 2 / 6 / 18, Paladin 2 / 3 at levels 3 / 11. It also has an Actions-tab row.
+  - **Wild Shape** (Druid): 2 / 3 / 4 at levels 2 / 6 / 17, with a Bonus Action row.
+  - **Focus Points** (Monk's Focus) and **Sorcery Points** (Font of Magic): a −/+ pool equal to your Monk / Sorcerer level. Focus Points come back on a Short Rest.
+  - **Indomitable** (1 / 2 / 3 at Fighter 9 / 13 / 17), **Arcane Recovery** and **Natural Recovery** (once per Long Rest).
+- **One use back on a Short Rest.** Rage, Channel Divinity, Wild Shape and Second Wind regain one expended use on a Short Rest and all of them on a Long Rest, as in the 2024 rules. A **+1 Short** badge marks them.
+### Changed
+- **Second Wind** follows the 2024 Fighter table (2 / 3 / 4 at levels 1 / 4 / 10), and **Action Surge** goes to 2 at Fighter 17 by itself.
+- For a multiclass character, these counters use the level in that class, not the total level.
+- Level-up reminders like *Channel Divinity (2 uses)*, *Indomitable (3 uses)* and *Action Surge (2 uses)* no longer get a second counter. The main feature's counter already goes up.
+### Notes
+- Existing characters get the counters the next time their sheet loads. Spent uses stay spent. If you set a feature's Max Uses to **Fixed number**, your number is kept.
+- In Atlas VTT these counters refill on a Long Rest. Their text says "1 back on a Short Rest", because Atlas' Short rest button can only refill a counter completely.
+
 ## 1.11.5 – 2026-12-04
 ### Added
 - **Expertise checkbox for skills** (#5). Update Character Sheet and Create Character have an **Exp** box next to each skill's **Prof** box. Ticking it doubles the proficiency bonus for that skill, and for its passive sense (Passive Perception etc.). Ticking Exp also ticks Prof; unticking Prof clears Exp.

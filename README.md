@@ -22,6 +22,7 @@ A full walkthrough — installing the plugin (and its one required dependency), 
 - D&D Beyond character importer (Settings tab).
 - PDF export, built around the official 2014-style character sheet PDF layout.
 - Level-up flow wired to Ability Score Improvement / Feat choices.
+- **New in 1.11.6 — Class resource counters:** Rage, Channel Divinity, Wild Shape, Focus Points, Sorcery Points, Indomitable, Arcane Recovery and Natural Recovery have Uses boxes that follow your class level, and Rage, Channel Divinity, Wild Shape and Second Wind give back one use on a Short Rest.
 - **New in 1.10.2 — Spells in Atlas VTT:** each spell is one line in the Spells tab's own order (Time · Range · Hit/DC · Effect), and upcastable spells also show at every higher level you have slots for, with the upcast effect worked out and marked ↑.
 - **New in 1.10.1 — Uses that follow your character:** a feature's Max Uses can be a fixed number or follow your Proficiency Bonus, an ability modifier (e.g. Charisma, minimum 1), your level, or level × N. It updates by itself when you level up or change ability scores. Lucky (PB), Bardic Inspiration (CHA mod, Short Rest from Bard 5), Favored Enemy, Breath Weapon, Healing Hands and Lay on Hands do this automatically.
 - **New in 1.9.0 — Atlas VTT support:** characters show up in [Atlas VTT](https://community.obsidian.md/plugins/atlas-vtt) as statblocks, with a compact tabbed layout and clickable slot/uses/death-save boxes that sync back to the sheet. See below.
