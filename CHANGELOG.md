@@ -14,6 +14,7 @@ All notable changes to One DnD Character Sheet. Newest first.
 ### Added
 - **More than one mechanic per homebrew feature** (#9). The mechanic editor (homebrew classes, subclasses, species and features) has **+ Add another mechanic**, so one feature can give +1 STR *and* +1 CHA, or +1 STR and +1 Athletics. Bonuses to the same stat add up and resistances merge. A feature keeps one Choice, one Limited-use resource and one Granted action. Features saved by older versions keep working unchanged.
 - **+ Add Class Features** in Update Character Sheet → Features (#8). Puts back class and subclass features that were removed by accident, up to your current level in each class, and skips anything already on the list.
+- **Edit the built-in classes** (#8). Settings → Homebrew Content → **Built-in Classes** lists the plugin's own classes with an **Edit** button. It saves your own copy of that class: change, add or remove features, rewrite descriptions, and give features mechanics (a mechanic you add replaces the built-in one for that feature). Create Character, Level Up and + Add Class Features use your copy, and characters keep what they already have. **Reset to default** brings the original back.
 
 ## 1.11.7 – 2026-12-07
 ### Added

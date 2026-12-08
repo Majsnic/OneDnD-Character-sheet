@@ -678,7 +678,23 @@ function buildHomebrewMechanicDefs() {
     if (key && choiceDefs[key]) ancestryChoiceDefs[key] = choiceDefs[key];
   }
   for (const feat of HOMEBREW.features) registerAll(feat);
-  return { choiceDefs, ancestryChoiceDefs, resourceDefs, statBonusDefs, defenseDefs, actionGrantDefs };
+  // Edited built-in classes (v1.11.8): their features' own mechanics, which
+  // take priority over the built-in rules for the same name - see
+  // overrideMechanicKeys and findResourceDef / findFeatureChoiceDef.
+  const overrideMechanicKeys = new Set();
+  for (const ft of classFeatureOverrideEntries()) {
+    if (!mechanicsOf(ft).length) continue;
+    const key = String(ft.name).trim().toLowerCase();
+    // An edited mechanic replaces any homebrew one registered under the same name above.
+    delete choiceDefs[key];
+    delete resourceDefs[key];
+    delete statBonusDefs[key];
+    delete defenseDefs[key];
+    delete actionGrantDefs[key];
+    registerAll(ft);
+    overrideMechanicKeys.add(key);
+  }
+  return { overrideMechanicKeys, choiceDefs, ancestryChoiceDefs, resourceDefs, statBonusDefs, defenseDefs, actionGrantDefs };
 }
 // Same exact-then-stripped-"(...)" lookup as findFeatureChoiceDef, but for
 // the three new homebrew-only mechanic maps above - there's no built-in
@@ -734,6 +750,68 @@ function damageForGrantActionLevel(def, level) {
 // too) - see those functions for exactly where that distinction is made.
 const withWotcTag = (list) => (list || []).map((entry) => ({ ...entry, wotc: true }));
 
+// ---- Edited copies of built-in classes (v1.11.8, GitHub #8) ----
+// Settings > Homebrew Content > Built-in Classes > Edit saves the player's
+// own copy of a class's level-by-level features in
+// settings.classFeatureOverrides[className] = { features: [{ level, name,
+// description, mechanic, extraMechanics, subclass }] }. It replaces that
+// class's CLASS_LEVEL_FEATURES entry, so Create Character, Level Up and
+// "+ Add Class Features" all use it, and its mechanics are registered like
+// homebrew ones (taking priority over the built-in rules for the same
+// feature name). The original table is kept in CLASS_FEATURES_PRISTINE, so
+// "Reset to default" just deletes the override.
+const CLASS_FEATURES_PRISTINE = new Map();
+let CLASS_FEATURE_OVERRIDES = {};
+function pristineClassFeatures(className) {
+  if (!CLASS_FEATURES_PRISTINE.has(className) && CLASS_LEVEL_FEATURES[className]) {
+    CLASS_FEATURES_PRISTINE.set(className, JSON.parse(JSON.stringify(CLASS_LEVEL_FEATURES[className])));
+  }
+  return CLASS_FEATURES_PRISTINE.get(className) || null;
+}
+// { level: [ {name, description} ] } -> flat editable list
+function classFeatureListFromLevels(levels) {
+  const out = [];
+  for (const lvl of Object.keys(levels || {}).map(Number).sort((a, b) => a - b)) {
+    for (const ft of levels[lvl] || []) {
+      if (!ft) continue;
+      out.push({ level: lvl, name: ft.name, description: ft.description || "", subclass: ft.description === SUBCLASS_FEATURE_DESC });
+    }
+  }
+  return out;
+}
+function levelsFromClassFeatureList(list) {
+  const levels = {};
+  for (const ft of list || []) {
+    if (!ft || !String(ft.name || "").trim()) continue;
+    const lvl = Math.max(1, Math.min(20, Number(ft.level) || 1));
+    const entry = ft.subclass ? { name: ft.name, description: SUBCLASS_FEATURE_DESC } : { name: String(ft.name).trim(), description: ft.description || "" };
+    (levels[lvl] = levels[lvl] || []).push(entry);
+  }
+  return levels;
+}
+function hasClassFeatureOverride(className) {
+  const o = CLASS_FEATURE_OVERRIDES && CLASS_FEATURE_OVERRIDES[className];
+  return !!(o && Array.isArray(o.features));
+}
+function applyClassFeatureOverrides(overrides) {
+  CLASS_FEATURE_OVERRIDES = overrides || {};
+  const names = new Set([...Object.keys(CLASS_LEVEL_FEATURES), ...CLASS_FEATURES_PRISTINE.keys(), ...Object.keys(CLASS_FEATURE_OVERRIDES)]);
+  for (const cls of names) {
+    const pristine = pristineClassFeatures(cls);
+    if (hasClassFeatureOverride(cls)) CLASS_LEVEL_FEATURES[cls] = levelsFromClassFeatureList(CLASS_FEATURE_OVERRIDES[cls].features);
+    else if (pristine) CLASS_LEVEL_FEATURES[cls] = JSON.parse(JSON.stringify(pristine));
+  }
+}
+// Every feature of an edited built-in class, for mechanic registration.
+function classFeatureOverrideEntries() {
+  const out = [];
+  for (const [cls, o] of Object.entries(CLASS_FEATURE_OVERRIDES || {})) {
+    if (!o || !Array.isArray(o.features)) continue;
+    for (const ft of o.features) if (ft && !ft.subclass && String(ft.name || "").trim()) out.push(ft);
+  }
+  return out;
+}
+
 function syncHomebrewFromSettings(settings) {
   HOMEBREW = {
     classes: [...((settings && settings.homebrewClasses) || []), ...withWotcTag(settings && settings.nonSrdClasses)],
@@ -749,6 +827,7 @@ function syncHomebrewFromSettings(settings) {
     defenseDefs: {},
     actionGrantDefs: {},
   };
+  applyClassFeatureOverrides(settings && settings.classFeatureOverrides);
   Object.assign(HOMEBREW, buildHomebrewMechanicDefs());
 }
 
@@ -832,6 +911,8 @@ function applyNonSrdExpansionPack(pack) {
     RACE_OPTIONS.sort((a, b) => a.localeCompare(b));
   }
   Object.assign(CLASS_LEVEL_FEATURES, pack.classLevelFeatures);
+  // An edited copy of a class from these books wins over the book's own table.
+  applyClassFeatureOverrides(CLASS_FEATURE_OVERRIDES);
   Object.assign(HIT_DICE, pack.hitDice);
   Object.assign(CLASS_PRIMARY_ABILITY, pack.classPrimaryAbility);
   Object.assign(CLASS_SAVING_THROWS, pack.classSavingThrows);
@@ -1439,6 +1520,7 @@ const DEFAULT_SETTINGS = {
   // see FEATURE_RESOURCE_DEFS). See buildHomebrewMechanicDefs for how
   // these get merged in alongside the built-in defs at runtime.
   homebrewClasses: [], // [{ id, name, description, hitDie }]
+  classFeatureOverrides: {}, // v1.11.8: { [builtInClassName]: { features: [...], editedAt } } - see applyClassFeatureOverrides
   homebrewSubclasses: [], // [{ id, className, name, description, features: [{ id, name, level, description, mechanic }] }]
   homebrewRaces: [], // [{ id, name, description, traits: [{ name, description, mechanic }] }]
   homebrewAncestries: [], // [{ id, raceName, traitName, description, hint, options: [{ label, desc }] }]
@@ -2226,6 +2308,8 @@ const FEATURE_CHOICE_DEFS = {
 // homebrew name can never shadow a built-in one.
 function findFeatureChoiceDef(rawName) {
   const lower = String(rawName || "").trim().toLowerCase();
+  const ov = HOMEBREW.overrideMechanicKeys;
+  if (ov && ov.has(lower) && HOMEBREW.choiceDefs && HOMEBREW.choiceDefs[lower]) return HOMEBREW.choiceDefs[lower];
   if (FEATURE_CHOICE_DEFS[lower]) return FEATURE_CHOICE_DEFS[lower];
   const stripped = lower.replace(/\s*\([^)]*\)\s*$/, "").trim();
   if (FEATURE_CHOICE_DEFS[stripped]) return FEATURE_CHOICE_DEFS[stripped];
@@ -2781,6 +2865,10 @@ function findResourceDef(rawName) {
   const lower = String(rawName || "").trim().toLowerCase();
   const stripped = lower.replace(/\s*\([^)]*\)\s*$/, "").trim();
   const hb = HOMEBREW.resourceDefs || {};
+  // A feature of an edited built-in class with its own uses mechanic wins.
+  const ov = HOMEBREW.overrideMechanicKeys;
+  if (ov && ov.has(lower) && hb[lower]) return hb[lower];
+  if (ov && ov.has(stripped) && hb[stripped]) return hb[stripped];
   const builtInStripped = FEATURE_RESOURCE_DEFS[stripped] && !FEATURE_RESOURCE_DEFS[stripped].exactOnly ? FEATURE_RESOURCE_DEFS[stripped] : null;
   return FEATURE_RESOURCE_DEFS[lower] || builtInStripped || hb[lower] || hb[stripped] || null;
 }
@@ -3090,6 +3178,10 @@ const FEATURE_ACTION_DEFS = {
 function findFeatureActionDef(rawName) {
   if (isUsesUpgradeNote(rawName)) return null;
   const lower = String(rawName || "").trim().toLowerCase();
+  // An edited built-in class feature that grants its own action replaces
+  // the built-in Actions row (otherwise both would show).
+  const ov = HOMEBREW.overrideMechanicKeys;
+  if (ov && ov.has(lower) && HOMEBREW.actionGrantDefs && HOMEBREW.actionGrantDefs[lower]) return null;
   if (FEATURE_ACTION_DEFS[lower]) return FEATURE_ACTION_DEFS[lower];
   const stripped = lower.replace(/\s*\([^)]*\)\s*$/, "").trim();
   return FEATURE_ACTION_DEFS[stripped] || null;
@@ -18139,6 +18231,118 @@ function renderBookField(modal, existing, bookOptions) {
   return { getValue: () => bookInput.value.trim() };
 }
 
+// Edit a copy of a built-in class's features (v1.11.8, GitHub #8). Starts
+// from the saved override if there is one, otherwise from the plugin's own
+// table; onSave gets { features, editedAt }. Subclass placeholder rows
+// ("Subclass Feature") stay as they are - they're where the chosen
+// subclass's features go - and only their level can be read here.
+function openClassFeatureOverrideEditor(className, onSave) {
+  const overlay = activeDocument.createElement("div");
+  overlay.className = "action-modal-overlay";
+  const modal = overlay.createEl("div", { cls: "action-modal action-modal-homebrew action-modal-wide" });
+  modal.createEl("h3", { text: `Edit ${className} (your copy)` });
+  modal.createEl("p", {
+    cls: "setting-item-description",
+    text:
+      "Change, add or remove this class's features. Your copy is used by Create Character, Level Up and “+ Add Class Features” " +
+      "from now on; characters keep the features they already have. The plugin's built-in counters and choices (Channel Divinity " +
+      "uses, Fighting Style picks...) keep working for features you don't give a mechanic of their own; a mechanic you add here " +
+      "replaces the built-in one for that feature. “Reset to default” in Settings brings the original class back.",
+  });
+  const saved = CLASS_FEATURE_OVERRIDES && CLASS_FEATURE_OVERRIDES[className];
+  const startList = saved && Array.isArray(saved.features) ? saved.features : classFeatureListFromLevels(pristineClassFeatures(className) || {});
+  // Deep-cloned so Cancel leaves the settings untouched.
+  const features = JSON.parse(JSON.stringify(startList)).map((ft) => ({ mechanic: null, extraMechanics: [], ...ft }));
+
+  const listEl = modal.createEl("div");
+  const render = () => {
+    listEl.empty();
+    features.forEach((feat, idx) => {
+      const box = listEl.createEl("div", { cls: "homebrew-feature-box" });
+      const headerRow = box.createEl("div", { cls: "action-modal-row" });
+      headerRow.createEl("span", { cls: "action-modal-label", text: "Level" });
+      const levelInput = headerRow.createEl("input", { type: "text", cls: "action-modal-narrow" });
+      levelInput.value = String(feat.level || 1);
+      levelInput.onchange = () => { feat.level = Math.max(1, Math.min(20, Number(levelInput.value) || 1)); };
+      if (feat.subclass) {
+        levelInput.disabled = true;
+        headerRow.createEl("span", { cls: "setting-item-description", text: "Subclass feature - filled in by the character's subclass" });
+        return;
+      }
+      const rmBtn = headerRow.createEl("button", { cls: "action-btn", text: "✕ Remove" });
+      rmBtn.onclick = () => { features.splice(idx, 1); render(); };
+
+      const nameRow = box.createEl("div", { cls: "action-modal-row" });
+      nameRow.createEl("span", { cls: "action-modal-label", text: "Feature Name" });
+      const nameInput = nameRow.createEl("input", { type: "text" });
+      nameInput.value = feat.name || "";
+      nameInput.onchange = () => { feat.name = nameInput.value; };
+
+      const descBlock = box.createEl("div", { cls: "feature-desc-block" });
+      descBlock.createEl("span", { cls: "action-modal-label", text: "Description" });
+      const descInput = descBlock.createEl("textarea", { cls: "feature-desc-textarea" });
+      descInput.value = feat.description || "";
+      descInput.onchange = () => { feat.description = descInput.value; };
+
+      renderMechanicEditor(box, feat);
+    });
+  };
+  render();
+  const addBtn = modal.createEl("button", { cls: "action-btn-update", text: "+ Add Feature" });
+  addBtn.onclick = () => {
+    features.push({ level: 1, name: "", description: "", mechanic: null, extraMechanics: [] });
+    render();
+  };
+
+  const btnRow = modal.createEl("div", { cls: "action-modal-btnrow" });
+  const saveBtn = btnRow.createEl("button", { cls: "action-btn-update", text: "Save" });
+  const cancelBtn = btnRow.createEl("button", { text: "Cancel" });
+  cancelBtn.onclick = () => overlay.remove();
+  saveBtn.onclick = () => {
+    const clean = features
+      .filter((ft) => ft && String(ft.name || "").trim())
+      .map((ft) => {
+        const out = { level: Math.max(1, Math.min(20, Number(ft.level) || 1)), name: String(ft.name).trim(), description: ft.description || "" };
+        if (ft.subclass) out.subclass = true;
+        if (ft.mechanic && ft.mechanic.type) out.mechanic = ft.mechanic;
+        const extras = (ft.extraMechanics || []).filter((m) => m && m.type);
+        if (extras.length) out.extraMechanics = extras;
+        return out;
+      })
+      .sort((a, b) => a.level - b.level);
+    onSave({ features: clean, editedAt: new Date().toISOString().slice(0, 10) });
+    overlay.remove();
+  };
+  activeDocument.body.appendChild(overlay);
+}
+
+// Asks before throwing an edited class away.
+class ConfirmResetClassModal extends Modal {
+  constructor(app, className, onConfirm) {
+    super(app);
+    this.className = className;
+    this.onConfirm = onConfirm;
+  }
+  onOpen() {
+    const { contentEl } = this;
+    contentEl.empty();
+    contentEl.createEl("h3", { text: `Reset ${this.className} to default?` });
+    contentEl.createEl("p", {
+      text: "Your edited copy of this class is deleted and the plugin's own version is used again. Characters keep the features they already have.",
+    });
+    const btns = contentEl.createEl("div", { cls: "dnd-export-buttons" });
+    btns.createEl("button", { text: "Cancel" }).onclick = () => this.close();
+    const ok = btns.createEl("button", { text: "Reset to default", cls: "mod-warning" });
+    ok.onclick = async () => {
+      this.close();
+      await this.onConfirm();
+    };
+  }
+  onClose() {
+    this.contentEl.empty();
+  }
+}
+
 function openHomebrewClassWizard(existing, onSave, bookOptions) {
   const overlay = activeDocument.createElement("div");
   overlay.className = "action-modal-overlay";
@@ -21492,6 +21696,51 @@ class Dnd2024SettingTab extends PluginSettingTab {
         });
       });
     });
+
+    // -- Built-in Classes: edit a copy (v1.11.8, GitHub #8) --
+    containerEl.createEl("h4", { text: "Built-in Classes" });
+    containerEl.createEl("p", {
+      cls: "setting-item-description",
+      text:
+        "Change how one of the plugin's own classes works (its features, their descriptions and mechanics). Edit saves " +
+        "your own copy; Reset to default brings the original back at any time.",
+    });
+    if (!this.plugin.settings.classFeatureOverrides) this.plugin.settings.classFeatureOverrides = {};
+    const overrides = this.plugin.settings.classFeatureOverrides;
+    const builtInClassNames = Array.from(new Set([...CLASS_FEATURES_PRISTINE.keys(), ...Object.keys(CLASS_LEVEL_FEATURES)]))
+      .filter((n) => pristineClassFeatures(n))
+      .sort((a, b) => a.localeCompare(b));
+    for (const className of builtInClassNames) {
+      const o = overrides[className];
+      const edited = !!(o && Array.isArray(o.features));
+      const row = new Setting(containerEl)
+        .setName(className)
+        .setDesc(edited ? `Edited${o.editedAt ? ` (${o.editedAt})` : ""} · ${o.features.filter((f) => !f.subclass).length} features` : "Default")
+        .addExtraButton((btn) => {
+          btn
+            .setIcon("pencil")
+            .setTooltip(edited ? "Edit your copy" : "Edit a copy")
+            .onClick(() => {
+              openClassFeatureOverrideEditor(className, async (data) => {
+                overrides[className] = data;
+                await persistHomebrew();
+              });
+            });
+        });
+      if (edited) {
+        row.addExtraButton((btn) => {
+          btn
+            .setIcon("rotate-ccw")
+            .setTooltip("Reset to default")
+            .onClick(() => {
+              new ConfirmResetClassModal(this.app, className, async () => {
+                delete overrides[className];
+                await persistHomebrew();
+              }).open();
+            });
+        });
+      }
+    }
 
     // -- Subclasses --
     containerEl.createEl("h4", { text: "Subclasses" });
