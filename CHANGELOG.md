@@ -2,6 +2,15 @@
 
 All notable changes to One DnD Character Sheet. Newest first.
 
+## 1.11.8 – 2026-12-08
+### Fixed
+- **Spells from other spell compendiums landed under Cantrips** (Atlas VTT character card, Spells tab, Create / Level Up wizards). The sheet only read the level from the `Spell level` property used by its own spell notes, so notes from SRD 5.2.1 vaults or other importers counted as level 0. It now also reads:
+  - `level`, `spell_level` and similar properties, including values like "1st" or "Cantrip";
+  - level tags such as `spell/level/1` or `cantrip`;
+  - the note's own "Level 1 Enchantment" / "Evocation Cantrip" / "1st-level evocation" line, when nothing else says the level.
+- Spell notes tagged `#spell` (lower case) or `#spell/...` are recognised as spells too.
+- The Atlas spell line also reads `casting_time` / `range` style properties, so those spells show their casting time and range instead of dashes.
+
 ## 1.11.7 – 2026-12-07
 ### Added
 - **Refresh from D&D Beyond.** Pulls the character's latest version from D&D Beyond and shows what changed before anything is written:

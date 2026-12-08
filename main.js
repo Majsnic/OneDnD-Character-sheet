@@ -2096,7 +2096,7 @@ const FEATURE_CHOICE_DEFS = {
         const byLevel = { 0: [], 1: [] };
         if (!app) return byLevel;
         for (const sp of getAllSpellNotes(app)) {
-          const lvl = Number(sp.fm["Spell level"] ?? 0);
+          const lvl = Number(spellLevelOf(sp.fm, sp.file) ?? 0);
           if (lvl !== 0 && lvl !== 1) continue;
           const allowed =
             lvl === 0
@@ -8117,7 +8117,7 @@ async function resyncInventoryEffects(app, mainFile, overrideItems) {
     const knownCantrips = getAllSpellNotes(app).filter(
       (p) =>
         (knownPaths.includes(p.file.path) || knownPaths.includes(p.file.basename)) &&
-        Number(p.fm["Spell level"] ?? -1) === 0
+        Number(spellLevelOf(p.fm, p.file) ?? -1) === 0
     );
     for (const p of knownCantrips) {
       const dmgSplit = damageRollSplit(String(p.fm["Damage / Effect"] || ""));
@@ -10043,7 +10043,7 @@ class ActionsTracker extends MarkdownRenderChild {
             href: p.file.path,
             attr: { "data-link-tags": pTags.map((t) => t.replace(/^#/, "")).join(" ") },
           });
-          const lvl = p.fm["Spell level"] ?? 0;
+          const lvl = spellLevelOf(p.fm, p.file) ?? 0;
           const tagBits = [lvl === 0 ? "Cantrip" : `Level ${lvl}`];
           if (p.fm["Concentration"]) tagBits.push("Concentration");
           row.createEl("span", { cls: "action-stat action-spell-tag", text: tagBits.join(" · ") });
@@ -10527,7 +10527,7 @@ class SpellsTracker extends MarkdownRenderChild {
       const cache = this.app.metadataCache.getFileCache(f);
       if (!cache) continue;
       const tags = getAllTags(cache) || [];
-      if (tags.includes("#Spell")) {
+      if (hasSpellTag(tags)) {
         results.push({ file: f, fm: cache.frontmatter || {} });
       }
     }
@@ -10644,6 +10644,14 @@ class SpellsTracker extends MarkdownRenderChild {
       spellFm = (cache && cache.frontmatter) || {};
     }
     const allSpellEntries = this.getSpellPages();
+    // Spell notes from another compendium that keep their level only in
+    // their text: learn it once, then redraw (v1.11.8, see spellLevelOf).
+    if (!this._spellLevelWarm) {
+      this._spellLevelWarm = true;
+      warmSpellLevelCache(this.app, allSpellEntries.map((e) => e.file)).then((learned) => {
+        if (learned) this.render();
+      });
+    }
 
     // ---- Spellcasting Modifier / Spell Attack / Save DC ----
     // These were free-typed fields, but none of the three is actually
@@ -10884,7 +10892,7 @@ class SpellsTracker extends MarkdownRenderChild {
 
     const grouped = {};
     for (const p of pages) {
-      const baseLvl = p.fm["Spell level"] ?? 0;
+      const baseLvl = spellLevelOf(p.fm, p.file) ?? 0;
       const baseEffect = p.fm["Damage / Effect"] ?? "";
       const upscaleText = String(p.fm["Upscale"] ?? "").trim();
       const hasUpscale = baseLvl > 0 && upscaleText && upscaleText !== "...";
@@ -11410,6 +11418,90 @@ const DDB_SKILL_DEFS = [
 // Every #Spell note in the vault, same lookup SpellsTracker.getSpellPages()
 // uses (kept as a free function here since the creation wizard runs at the
 // plugin level, not from a mounted tracker instance).
+// ---- Spell level from any spell compendium (v1.11.8) ----
+// The plugin's own spell notes keep the level in "Spell level". Notes from
+// other compendiums (SRD 5.2.1 vaults, 5eTools conversions...) often use
+// `level` / `spell_level`, a text value ("1st", "Cantrip"), a tag
+// ("spell/level/1", "cantrip") or only a "Level 1 Enchantment" line in the
+// note's text. Reading only "Spell level" put every such spell under
+// Cantrips (Discord report, 2026-12-08). spellLevelOf(fm, file) returns
+// the level 0-9, or undefined when the note says nothing (callers keep
+// their own default for that). The text line is read once per note into
+// SPELL_LEVEL_TEXT_CACHE by warmSpellLevelCache.
+const SPELL_LEVEL_KEYS = ["Spell level", "spell level", "Spell Level", "spell_level", "spellLevel", "level", "Level"];
+const SPELL_SCHOOL_RE = "(?:abjuration|conjuration|divination|enchantment|evocation|illusion|necromancy|transmutation)";
+const SPELL_LEVEL_TEXT_CACHE = new Map(); // path -> { mtime, level }
+function parseSpellLevelValue(v) {
+  if (v == null || v === "") return undefined;
+  if (typeof v === "number") return Number.isInteger(v) && v >= 0 && v <= 9 ? v : undefined;
+  const s = String(v).trim().toLowerCase();
+  if (/cantrip/.test(s)) return 0;
+  const m = /^(?:level\s*)?(\d)(?:st|nd|rd|th)?(?:[\s-]*level)?\b/.exec(s);
+  return m ? Number(m[1]) : undefined;
+}
+function spellLevelFromTags(fm) {
+  const raw = fm && (fm.tags || fm.tag);
+  const tags = (Array.isArray(raw) ? raw : raw ? String(raw).split(/[\s,]+/) : []).map((t) => String(t).toLowerCase().replace(/^#/, ""));
+  for (const t of tags) {
+    if (/(^|\/)cantrips?$/.test(t)) return 0;
+    const m = /(?:^|[\/_-])(?:level|lvl)[\/_-]?(\d)$/.exec(t) || /(?:^|\/)(\d)(?:st|nd|rd|th)[-_]?level$/.exec(t);
+    if (m) return Number(m[1]);
+  }
+  return undefined;
+}
+function spellLevelFromText(text) {
+  const body = String(text || "").replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, "").slice(0, 2000);
+  // (?<![a-z]) instead of \\b: the line is often in _italics_, and "_" counts
+  // as a word character for \\b.
+  let m = new RegExp(`(?<![a-z])level\\s+(\\d)\\s+${SPELL_SCHOOL_RE}(?![a-z])`, "i").exec(body);
+  if (m) return Number(m[1]);
+  m = new RegExp(`(?<![a-z0-9])(\\d)(?:st|nd|rd|th)[- ]level\\s+${SPELL_SCHOOL_RE}(?![a-z])`, "i").exec(body);
+  if (m) return Number(m[1]);
+  if (new RegExp(`(?<![a-z])${SPELL_SCHOOL_RE}\\s+cantrip(?![a-z])`, "i").test(body)) return 0;
+  return undefined;
+}
+function spellLevelOf(fm, file) {
+  if (fm) {
+    for (const k of SPELL_LEVEL_KEYS) {
+      const v = parseSpellLevelValue(fm[k]);
+      if (v !== undefined) return v;
+    }
+    const t = spellLevelFromTags(fm);
+    if (t !== undefined) return t;
+  }
+  const c = file && SPELL_LEVEL_TEXT_CACHE.get(file.path);
+  return c && c.level !== undefined && (!file.stat || c.mtime === file.stat.mtime) ? c.level : undefined;
+}
+// Reads the "Level 1 Enchantment" line of spell notes whose properties
+// don't give the level. Returns true when something new was learned, so a
+// tracker knows a redraw would change what it shows.
+async function warmSpellLevelCache(app, files) {
+  let learned = false;
+  for (const f of files || []) {
+    if (!(f instanceof TFile)) continue;
+    const fm = (app.metadataCache.getFileCache(f) || {}).frontmatter;
+    if (spellLevelOf(fm) !== undefined) continue;
+    const mtime = f.stat ? f.stat.mtime : 0;
+    const have = SPELL_LEVEL_TEXT_CACHE.get(f.path);
+    if (have && have.mtime === mtime) continue;
+    try {
+      const level = spellLevelFromText(await app.vault.cachedRead(f));
+      SPELL_LEVEL_TEXT_CACHE.set(f.path, { mtime, level });
+      if (level !== undefined) learned = true;
+    } catch (e) {
+      // Unreadable note - stays unknown.
+    }
+  }
+  return learned;
+}
+// "#Spell" in any letter case, or a nested "#spell/..." tag.
+function hasSpellTag(tags) {
+  return (tags || []).some((t) => {
+    const l = String(t).toLowerCase();
+    return l === "#spell" || l === "#spells" || l.startsWith("#spell/");
+  });
+}
+
 function getAllSpellNotes(app) {
   const files = app.vault.getMarkdownFiles();
   const results = [];
@@ -11418,7 +11510,7 @@ function getAllSpellNotes(app) {
     const cache = app.metadataCache.getFileCache(f);
     if (!cache) continue;
     const tags = getAllTags(cache) || [];
-    if (tags.includes("#Spell")) results.push({ file: f, fm: cache.frontmatter || {} });
+    if (hasSpellTag(tags)) results.push({ file: f, fm: cache.frontmatter || {} });
   }
   return results;
 }
@@ -14985,7 +15077,7 @@ class OverviewTracker extends MarkdownRenderChild {
     );
     const spellsByLevel = {};
     for (const p of knownSpellPages) {
-      const lvl = Number(p.fm["Spell level"]) || 0;
+      const lvl = Number(spellLevelOf(p.fm, p.file)) || 0;
       (spellsByLevel[lvl] = spellsByLevel[lvl] || []).push(p.file.basename);
     }
     for (const lvl of Object.keys(spellsByLevel)) spellsByLevel[lvl].sort((a, b) => a.localeCompare(b));
@@ -15608,7 +15700,7 @@ class OverviewTracker extends MarkdownRenderChild {
           });
           const allSpells = getAllSpellNotes(this.app);
           const accessible = allSpells.filter((sp) => {
-            const lvl = Number(sp.fm["Spell level"] ?? 0);
+            const lvl = Number(spellLevelOf(sp.fm, sp.file) ?? 0);
             if (lvl === 0 || lvl > newMaxLvl) return false;
             if (existingSpellNames.has(sp.file.basename)) return false;
             return spellAllowedForClass(sp.file.basename, cantripListClass);
@@ -15621,7 +15713,7 @@ class OverviewTracker extends MarkdownRenderChild {
           } else {
             const byLevel = {};
             for (const sp of accessible) {
-              const lvl = Number(sp.fm["Spell level"] ?? 0);
+              const lvl = Number(spellLevelOf(sp.fm, sp.file) ?? 0);
               (byLevel[lvl] = byLevel[lvl] || []).push(sp);
             }
             const levelLabel = (lvl) => `${lvl}${["", "st", "nd", "rd"][lvl] || "th"} Level`;
@@ -16471,7 +16563,7 @@ class OverviewTracker extends MarkdownRenderChild {
         // gets capped here too, not just "known"-mode ones.
         const cantripsCap = canHaveCantrips ? cantripsKnownCapFor(q.className, classLevel, isThirdCaster) : null;
         const accessible = allSpells.filter((sp) => {
-          const lvl = Number(sp.fm["Spell level"] ?? 0);
+          const lvl = Number(spellLevelOf(sp.fm, sp.file) ?? 0);
           if (lvl === 0) {
             return canHaveCantrips && cantripAllowedForClass(sp.file.basename, cantripListClass);
           }
@@ -16499,7 +16591,7 @@ class OverviewTracker extends MarkdownRenderChild {
 
         const byLevel = {};
         for (const sp of accessible) {
-          const lvl = Number(sp.fm["Spell level"] ?? 0);
+          const lvl = Number(spellLevelOf(sp.fm, sp.file) ?? 0);
           (byLevel[lvl] = byLevel[lvl] || []).push(sp);
         }
         const levelLabel = (lvl) => (lvl === 0 ? "Cantrips" : `${lvl}${["", "st", "nd", "rd"][lvl] || "th"} Level`);
@@ -21910,10 +22002,15 @@ function atlasHitDC(attackSave, stats) {
 
 // One spell as a single line in the sheet's column order: Time \u00b7 Range \u00b7 Hit/DC \u00b7 Effect.
 function atlasSpellLine(sfm, effectText, stats) {
-  const range = atlasText(sfm["Range / Area"]).replace(/\s*\(.*?\)\s*$/, "");
+  // Other compendiums' property names too (v1.11.8), e.g. casting_time / range.
+  const pick = (...keys) => {
+    for (const k of keys) if (sfm && sfm[k] != null && String(sfm[k]).trim() !== "") return sfm[k];
+    return "";
+  };
+  const range = atlasText(pick("Range / Area", "Range", "range", "range_area")).replace(/\s*\(.*?\)\s*$/, "");
   const eff = atlasText(effectText);
   return [
-    atlasAbbrevTime(sfm["Casting Time"]) || "\u2013",
+    atlasAbbrevTime(pick("Casting Time", "Casting time", "casting_time", "castingTime", "casting time", "time")) || "\u2013",
     range || "\u2013",
     atlasHitDC(sfm["Attack / Save"], stats),
     eff && !ATLAS_EMPTY_VALUE.test(eff) ? eff : "\u2013",
@@ -22238,7 +22335,7 @@ function buildAtlasCharacterFrontmatter(app, mainFile, opts) {
     if (!target) continue;
     const spellFile = app.metadataCache.getFirstLinkpathDest(target, mainFile.path);
     const sfm = fmOf(spellFile);
-    const lvl = Math.max(0, Math.min(9, Number(sfm["Spell level"]) || 0));
+    const lvl = Math.max(0, Math.min(9, Number(spellLevelOf(sfm, spellFile)) || 0));
     const display = spellFile ? spellFile.basename : target.split("/").pop();
     const baseEffect = atlasText(sfm["Damage / Effect"]);
     const upscale = atlasText(sfm["Upscale"]);
@@ -22343,7 +22440,12 @@ async function readAtlasSpellTexts(app, mainFile) {
       const file = target ? app.metadataCache.getFirstLinkpathDest(target, mainFile.path) : null;
       if (!(file instanceof TFile) || map.has(file.path)) continue;
       try {
-        const desc = atlasSpellDescription(await app.vault.cachedRead(file));
+        const raw = await app.vault.cachedRead(file);
+        // Same read tells the level of a spell note from another compendium
+        // that keeps it only in its text (see spellLevelOf).
+        const ffm = (app.metadataCache.getFileCache(file) || {}).frontmatter;
+        if (spellLevelOf(ffm) === undefined) SPELL_LEVEL_TEXT_CACHE.set(file.path, { mtime: file.stat ? file.stat.mtime : 0, level: spellLevelFromText(raw) });
+        const desc = atlasSpellDescription(raw);
         if (desc) map.set(file.path, desc);
       } catch (e) {
         // That one spell just goes without its text.
@@ -23330,6 +23432,11 @@ async function openUnusedCharacterDataCleanup(app) {
 module.exports = class Dnd2024CharacterSheetPlugin extends Plugin {
   async onload() {
     this.SPELL_SLOT_TABLES = SPELL_SLOT_TABLES;
+    // Levels of spell notes that keep them only in their text (v1.11.8),
+    // so the Create / Level Up wizards sort them right too.
+    this.app.workspace.onLayoutReady(() => {
+      warmSpellLevelCache(this.app, getAllSpellNotes(this.app).map((x) => x.file)).catch(() => {});
+    });
 
     await this.loadSettings();
     this.addSettingTab(new Dnd2024SettingTab(this.app, this));
@@ -24997,7 +25104,7 @@ module.exports = class Dnd2024CharacterSheetPlugin extends Plugin {
           const preferredClass = BEGINNER_MAGIC_INITIATE_CLASS_BY_BACKGROUND[answers.backgroundName] || "Cleric";
           const byLevel = { 0: [], 1: [] };
           for (const sp of getAllSpellNotes(this.app)) {
-            const lvl = Number(sp.fm["Spell level"] ?? 0);
+            const lvl = Number(spellLevelOf(sp.fm, sp.file) ?? 0);
             if (lvl !== 0 && lvl !== 1) continue;
             const allowed = lvl === 0 ? cantripAllowedForClass(sp.file.basename, preferredClass) : spellAllowedForClass(sp.file.basename, preferredClass);
             if (allowed) byLevel[lvl].push(sp.file.basename);
@@ -25116,14 +25223,14 @@ module.exports = class Dnd2024CharacterSheetPlugin extends Plugin {
 
         const accessibleSpells = getAllSpellNotes(this.app).filter((sp) => {
           if (contentLevel === "srd" && !SRD_SPELL_NAMES.has(sp.file.basename)) return false;
-          const lvl = Number(sp.fm["Spell level"] ?? 0);
+          const lvl = Number(spellLevelOf(sp.fm, sp.file) ?? 0);
           if (lvl === 0) return canHaveCantrips && cantripAllowedForClass(sp.file.basename, answers.className);
           return lvl > 0 && lvl <= maxLvl && spellAllowedForClass(sp.file.basename, answers.className);
         });
-        const accessibleCantrips = accessibleSpells.filter((sp) => Number(sp.fm["Spell level"] ?? 0) === 0).map((sp) => sp.file.basename);
+        const accessibleCantrips = accessibleSpells.filter((sp) => Number(spellLevelOf(sp.fm, sp.file) ?? 0) === 0).map((sp) => sp.file.basename);
         const accessibleByLevel = {};
         for (const sp of accessibleSpells) {
-          const lvl = Number(sp.fm["Spell level"] ?? 0);
+          const lvl = Number(spellLevelOf(sp.fm, sp.file) ?? 0);
           if (lvl === 0) continue;
           (accessibleByLevel[lvl] = accessibleByLevel[lvl] || []).push(sp.file.basename);
         }
@@ -25441,7 +25548,7 @@ module.exports = class Dnd2024CharacterSheetPlugin extends Plugin {
         // for Species/Class/Subclass/Background.
         const accessible = allSpells.filter((sp) => {
           if (contentLevel === "srd" && !SRD_SPELL_NAMES.has(sp.file.basename)) return false;
-          const lvl = Number(sp.fm["Spell level"] ?? 0);
+          const lvl = Number(spellLevelOf(sp.fm, sp.file) ?? 0);
           if (lvl === 0) {
             return canHaveCantrips && cantripAllowedForClass(sp.file.basename, cantripListClass);
           }
@@ -25469,7 +25576,7 @@ module.exports = class Dnd2024CharacterSheetPlugin extends Plugin {
 
         const byLevel = {};
         for (const sp of accessible) {
-          const lvl = Number(sp.fm["Spell level"] ?? 0);
+          const lvl = Number(spellLevelOf(sp.fm, sp.file) ?? 0);
           (byLevel[lvl] = byLevel[lvl] || []).push(sp);
         }
         const levelLabel = (lvl) => (lvl === 0 ? "Cantrips" : `${lvl}${["", "st", "nd", "rd"][lvl] || "th"} Level`);
