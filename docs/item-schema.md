@@ -47,6 +47,13 @@ strength_requirement: 13         # omit if none
 stealth_disadvantage: true
 ```
 
+## AC bonus on items that aren't armor (since 1.11.8)
+
+```yaml
+ac_bonus: 1                      # Ring / Cloak of Protection: added to AC while equipped (and attuned, if required)
+ac_bonus_no_armor: true          # optional - only while wearing no armor and no shield (Bracers of Defense)
+```
+
 ## Charges
 
 ```yaml
@@ -108,6 +115,7 @@ The plugin's Inventory tab can link straight to a note that carries this schema 
 
 - `item_category: Weapon` + `damage_dice` → an Actions row: Hit = ability mod (Str, or the better of Str/Dex if `weapon_properties` includes Finesse, or Dex if the weapon is a ranged weapon) + proficiency bonus (if a Defenses-tab weapon-proficiency entry matches) + `attack_bonus`; Damage = `damage_dice` + the same ability mod + `damage_bonus`.
 - `armor_category` (+ `armor_class_base`/`armor_class_dex_cap`/`armor_class_bonus`) → recomputes AC from whichever equipped body armor gives the best result, plus any equipped Shield's bonus.
+- `ac_bonus` on any other item (Ring/Cloak of Protection, Bracers of Defense with `ac_bonus_no_armor: true`) → added on top of that AC; an `armor_class_bonus` on a non-armor item is read the same way.
 - `powers` → one Actions row per power, with its uses shown as a checkbox Uses row (charge math derived from `charges_max`/`charges_cost`, or a leading number in `recharge`).
 
 This only works for notes reached through "Link Item" (a real `[[wikilink]]`) — inventory rows added via the manual "Add Inventory" form have no linked note to compute from, so their Equip checkbox is just a plain flag. Attunement is tracked separately on the Inventory tab's "Attunement" page (3 physical slots, enforced).

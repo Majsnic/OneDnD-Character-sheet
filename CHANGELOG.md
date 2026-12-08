@@ -10,6 +10,10 @@ All notable changes to One DnD Character Sheet. Newest first.
   - the note's own "Level 1 Enchantment" / "Evocation Cantrip" / "1st-level evocation" line, when nothing else says the level.
 - Spell notes tagged `#spell` (lower case) or `#spell/...` are recognised as spells too.
 - The Atlas spell line also reads `casting_time` / `range` style properties, so those spells show their casting time and range instead of dashes.
+- **AC from rings, cloaks and other non-armor items** (#10). Items like a Ring or Cloak of Protection added nothing to AC, and every AC recalculation (equipping or attuning anything) wiped a bonus typed in by hand. Items now take an `ac_bonus` (and `ac_bonus_no_armor: true` for Bracers of Defense-style "no armor, no shield" items). It counts while the item is equipped, and attuned if it requires attunement. An `armor_class_bonus` already typed onto such an item works too. The homebrew item creator has a new **AC Bonus** section for these.
+### Added
+- **More than one mechanic per homebrew feature** (#9). The mechanic editor (homebrew classes, subclasses, species and features) has **+ Add another mechanic**, so one feature can give +1 STR *and* +1 CHA, or +1 STR and +1 Athletics. Bonuses to the same stat add up and resistances merge. A feature keeps one Choice, one Limited-use resource and one Granted action. Features saved by older versions keep working unchanged.
+- **+ Add Class Features** in Update Character Sheet → Features (#8). Puts back class and subclass features that were removed by accident, up to your current level in each class, and skips anything already on the list.
 
 ## 1.11.7 – 2026-12-07
 ### Added

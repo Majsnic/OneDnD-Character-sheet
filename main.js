@@ -515,6 +515,14 @@ const FEAT_CATEGORIES = {
 // directly via findHomebrewMechanicDef and applied by three new dedicated
 // side-effect functions, same "applied once a feature is confirmed" moment
 // as Expertise/Roving already use.
+// Every mechanic of a homebrew feature / trait: the original `mechanic`
+// plus the `extraMechanics` list added in v1.11.8 (GitHub #9). Older
+// plugin versions only ever read `mechanic`, so saved data stays readable
+// by them.
+function mechanicsOf(entry) {
+  if (!entry) return [];
+  return [entry.mechanic, ...(Array.isArray(entry.extraMechanics) ? entry.extraMechanics : [])].filter((m) => m && m.type);
+}
 function buildHomebrewMechanicDefs() {
   const choiceDefs = {};
   // Subset of choiceDefs that are true ancestry/lineage sub-choices (built
@@ -543,8 +551,9 @@ function buildHomebrewMechanicDefs() {
         const desc = String((o && o.desc) || "").trim();
         if (label && desc) describe[label] = desc;
       }
-      choiceDefs[key] = { count, options, hint: mechanic.hint || `pick ${count}`, describe };
+      if (!choiceDefs[key]) choiceDefs[key] = { count, options, hint: mechanic.hint || `pick ${count}`, describe };
     } else if (mechanic.type === "resource") {
+      if (resourceDefs[key]) return; // one uses counter per feature - the first wins
       const rest = mechanic.rest === "Short" ? "Short" : "Long";
       const value = Math.max(1, Number(mechanic.value) || 1);
       let max;
@@ -562,7 +571,10 @@ function buildHomebrewMechanicDefs() {
       else max = () => value;
       resourceDefs[key] = { max, rest, pool: !!mechanic.pool, formula };
     } else if (mechanic.type === "statbonus") {
-      statBonusDefs[key] = {
+      // A list since v1.11.8 (GitHub #9): one feature can add to several
+      // stats (+1 STR and +1 CHA, or +1 STR and +1 Athletics). Read it
+      // through statBonusDefsFor().
+      (statBonusDefs[key] = statBonusDefs[key] || []).push({
         target: mechanic.target || "skill",
         targetSkill: mechanic.targetSkill || "",
         targetAbility: mechanic.targetAbility || "STR",
@@ -570,7 +582,7 @@ function buildHomebrewMechanicDefs() {
         source: mechanic.source === "ability" ? "ability" : mechanic.source === "proficiency" ? "proficiency" : "flat",
         flatValue: Number(mechanic.flatValue) || 0,
         sourceAbility: mechanic.sourceAbility || "STR",
-      };
+      });
     } else if (mechanic.type === "defense") {
       // A feature can grant more than one resistance/immunity/vulnerability
       // at once (e.g. a subclass capstone granting resistance to several
@@ -588,8 +600,10 @@ function buildHomebrewMechanicDefs() {
         }))
         .filter((e) => e.damageType);
       if (!entries.length) return;
-      defenseDefs[key] = { entries };
+      // Several defense mechanics on one feature add up (v1.11.8).
+      defenseDefs[key] = { entries: [...((defenseDefs[key] && defenseDefs[key].entries) || []), ...entries] };
     } else if (mechanic.type === "grantaction") {
+      if (actionGrantDefs[key]) return; // one granted action per feature - the first wins
       const value = Math.max(1, Number(mechanic.value) || 1);
       let max = null;
       if (mechanic.limited) {
@@ -635,14 +649,18 @@ function buildHomebrewMechanicDefs() {
       };
     }
   };
+  // `mechanic` plus any `extraMechanics` (v1.11.8, GitHub #9).
+  const registerAll = (entry) => {
+    for (const m of mechanicsOf(entry)) registerMechanic(entry.name, m, entry.description);
+  };
   for (const cls of HOMEBREW.classes) {
-    for (const feat of cls.features || []) registerMechanic(feat.name, feat.mechanic, feat.description);
+    for (const feat of cls.features || []) registerAll(feat);
   }
   for (const sub of HOMEBREW.subclasses) {
-    for (const feat of sub.features || []) registerMechanic(feat.name, feat.mechanic, feat.description);
+    for (const feat of sub.features || []) registerAll(feat);
   }
   for (const race of HOMEBREW.races) {
-    for (const trait of race.traits || []) registerMechanic(trait.name, trait.mechanic, trait.description);
+    for (const trait of race.traits || []) registerAll(trait);
   }
   // Each homebrew Ancestry (see homebrewAncestries/openHomebrewAncestryWizard)
   // is registered as a plain "choice" mechanic under its own traitName -
@@ -659,13 +677,19 @@ function buildHomebrewMechanicDefs() {
     const key = String(anc.traitName || "").trim().toLowerCase();
     if (key && choiceDefs[key]) ancestryChoiceDefs[key] = choiceDefs[key];
   }
-  for (const feat of HOMEBREW.features) registerMechanic(feat.name, feat.mechanic, feat.description);
+  for (const feat of HOMEBREW.features) registerAll(feat);
   return { choiceDefs, ancestryChoiceDefs, resourceDefs, statBonusDefs, defenseDefs, actionGrantDefs };
 }
 // Same exact-then-stripped-"(...)" lookup as findFeatureChoiceDef, but for
 // the three new homebrew-only mechanic maps above - there's no built-in
 // table to check first for any of these (see buildHomebrewMechanicDefs'
 // comment), so this is a direct lookup into whichever map is passed in.
+// The stat bonus mechanics of a feature, always as a list (see the
+// statbonus branch of registerMechanic).
+function statBonusDefsFor(rawName) {
+  const d = findHomebrewMechanicDef(HOMEBREW.statBonusDefs, rawName);
+  return Array.isArray(d) ? d : d ? [d] : [];
+}
 function findHomebrewMechanicDef(map, rawName) {
   const lower = String(rawName || "").trim().toLowerCase();
   if (map[lower]) return map[lower];
@@ -3293,16 +3317,29 @@ function abilityModFromScore(score) {
 // FROM), so it's guarded by a per-feature marker
 // (fm._homebrew_ability_bonus_applied), the same idempotency trick Roving's
 // speed bump uses (roving_speed_applied) for the same reason.
-async function applyStatBonusSideEffect(app, mainFile, def, featName) {
+async function applyStatBonusSideEffect(app, mainFile, defOrDefs, featName) {
   const featKey = String(featName || "").trim().toLowerCase();
   if (!featKey) return;
+  // Since v1.11.8 a feature can carry several stat bonuses (GitHub #9).
+  // Bonuses on the same target add up; each target is then written once.
+  const defs = (Array.isArray(defOrDefs) ? defOrDefs : [defOrDefs]).filter(Boolean);
+  if (defs.length > 1) {
+    const targetKey = (d) => `${d.target}|${d.target === "skill" ? d.targetSkill : d.target === "save" ? d.targetAbility : d.target === "sense" ? d.targetSense : ""}`.toLowerCase();
+    const groups = new Map();
+    for (const d of defs) (groups.get(targetKey(d)) || groups.set(targetKey(d), []).get(targetKey(d))).push(d);
+    for (const group of groups.values()) await applyStatBonusSideEffect(app, mainFile, { ...group[0], parts: group }, featName);
+    return;
+  }
+  const def = defs[0];
+  if (!def) return;
   try {
     const abFile = await ensureAbilitiesSubFile(app, mainFile);
     const mainCache = app.metadataCache.getFileCache(mainFile);
     const profBonus = proficiencyBonusForLevel(mainCache && mainCache.frontmatter ? mainCache.frontmatter.level : 1);
     await app.fileManager.processFrontMatter(abFile, (fm) => {
       const abilityMod = (key) => abilityModFromScore(fm[`${String(key || "").toLowerCase()}_score`]);
-      const bonusAmount = def.source === "ability" ? abilityMod(def.sourceAbility) : def.source === "proficiency" ? profBonus : def.flatValue;
+      const amountOf = (d) => (d.source === "ability" ? abilityMod(d.sourceAbility) : d.source === "proficiency" ? profBonus : Number(d.flatValue) || 0);
+      const bonusAmount = (def.parts || [def]).reduce((sum, d) => sum + amountOf(d), 0);
 
       if (def.target === "skill") {
         const list = fm.skills_list || [];
@@ -3580,8 +3617,7 @@ async function syncAbilityBonusSources(app, mainFile, scope, desired, extraMutat
 // (homebrew "Add a bonus to a stat -> Ability Score" mechanics).
 function featureAbilityBonuses(features, ctx) {
   const desired = {};
-  for (const feat of features || []) {
-    const def = findHomebrewMechanicDef(HOMEBREW.statBonusDefs, feat && feat.name);
+  for (const feat of features || []) for (const def of statBonusDefsFor(feat && feat.name)) {
     if (!def || def.target !== "ability") continue;
     const key = abilityKeyOf(def.targetAbility);
     if (!key) continue;
@@ -3655,8 +3691,8 @@ async function applyFeatureSideEffects(app, mainFile, features, levelOverride) {
         await applySpellGrantSideEffect(app, mainFile, label);
       }
     }
-    const statBonusDef = findHomebrewMechanicDef(HOMEBREW.statBonusDefs, feat.name);
-    if (statBonusDef) await applyStatBonusSideEffect(app, mainFile, statBonusDef, feat.name);
+    const statBonusDefs = statBonusDefsFor(feat.name).filter((d) => d.target !== "ability");
+    if (statBonusDefs.length) await applyStatBonusSideEffect(app, mainFile, statBonusDefs, feat.name);
     const defenseDef = findHomebrewMechanicDef(HOMEBREW.defenseDefs, feat.name);
     if (defenseDef) await applyDefenseSideEffect(app, mainFile, defenseDef, feat.name);
     const actionGrantDef = findHomebrewMechanicDef(HOMEBREW.actionGrantDefs, feat.name);
@@ -7988,6 +8024,7 @@ async function resyncInventoryEffects(app, mainFile, overrideItems) {
 
   const generatedActions = [];
   const equippedArmorFms = [];
+  const itemAcBonuses = [];
 
   // Every character can always make an Unarmed Strike (see
   // computeUnarmedStrikeAction) - generated unconditionally, independent of
@@ -8066,6 +8103,16 @@ async function resyncInventoryEffects(app, mainFile, overrideItems) {
       });
     }
     if (itemArmorCategory(itemFm)) equippedArmorFms.push(itemFm);
+    else {
+      // AC from items that aren't armor or a shield (v1.11.8, GitHub #10):
+      // Ring / Cloak of Protection, Bracers of Defense... `ac_bonus` (or an
+      // `armor_class_bonus` typed onto such an item), with
+      // `ac_bonus_no_armor: true` for "while you wear no armor and use no
+      // Shield". Before this, these items added nothing and the recompute
+      // here wiped any bonus typed into AC by hand.
+      const acBonus = parseSignedNumber(itemFm.ac_bonus != null ? itemFm.ac_bonus : itemFm.armor_class_bonus);
+      if (acBonus) itemAcBonuses.push({ bonus: acBonus, noArmor: itemFm.ac_bonus_no_armor === true || String(itemFm.ac_bonus_no_armor).toLowerCase() === "true" });
+    }
     if (Array.isArray(itemFm.powers)) {
       for (const power of itemFm.powers) {
         if (!power) continue;
@@ -8201,8 +8248,10 @@ async function resyncInventoryEffects(app, mainFile, overrideItems) {
   const newAC = computeArmorClassFromEquipped(equippedArmorFms, dexMod, {
     defense: hasDefenseFightingStyle(featuresFm.limited_uses),
   });
+  const wearingArmorOrShield = equippedArmorFms.length > 0;
+  const itemAcBonus = itemAcBonuses.reduce((sum, b) => sum + (b.noArmor && wearingArmorOrShield ? 0 : b.bonus), 0);
   await app.fileManager.processFrontMatter(mainFile, (fm) => {
-    fm.armor_class = newAC != null ? newAC : unarmoredBase;
+    fm.armor_class = (newAC != null ? newAC : unarmoredBase) + itemAcBonus;
   });
 
   return writtenActionsFm;
@@ -16981,6 +17030,56 @@ class OverviewTracker extends MarkdownRenderChild {
         );
       };
 
+      // "+ Add Class Features" (v1.11.8, GitHub #8): puts back class (and
+      // subclass) features that were removed from the list by accident -
+      // every feature the character's class(es) give up to their current
+      // level in that class, built-in or homebrew, the same list Create
+      // Character / Level Up use (collectFeaturesUpToLevel). Skips anything
+      // already on the list, also "Action Surge" vs "Action Surge (1 use)",
+      // so clicking it twice is harmless.
+      const addClassFeaturesBtn = page3El.createEl("button", { cls: "action-btn-update", text: "+ Add Class Features" });
+      addClassFeaturesBtn.onclick = () => {
+        const sel = collectClassSelections();
+        const norm = (n) => String(n || "").trim().toLowerCase();
+        const stripped = (n) => norm(n).replace(/\s*\([^)]*\)\s*$/, "").trim();
+        const existing = new Set();
+        for (const d of wizardState.featureDraft.filter((d) => !d.deleted)) {
+          existing.add(norm(d.name));
+          existing.add(stripped(d.name));
+        }
+        const ctx = { level: sel.level, classText: sel.classNames.join(" / "), classLevels: sel.classLevels };
+        let addedCount = 0;
+        sel.classNames.forEach((className, idx) => {
+          const classLevel = sel.classNames.length > 1 ? Number(sel.classLevels[className]) || 1 : sel.level;
+          for (const feat of collectFeaturesUpToLevel(className, sel.subclasses[idx] || "", classLevel)) {
+            if (!feat || !feat.name) continue;
+            if (existing.has(norm(feat.name)) || existing.has(stripped(feat.name))) continue;
+            const draft = {
+              name: feat.name,
+              description: feat.description || "",
+              max: resourceMaxFor(feat.name, ctx) ?? 0,
+              used: 0,
+              rest: resourceRestFor(feat.name) || "Long",
+              pool: resourcePoolFor(feat.name) || false,
+              deleted: false,
+              _base: feat.description || "",
+              _chosen: [],
+              category: "Class Feature",
+            };
+            wizardState.featureDraft.push(draft);
+            renderRow(draft);
+            existing.add(norm(feat.name));
+            existing.add(stripped(feat.name));
+            addedCount++;
+          }
+        });
+        new Notice(
+          addedCount
+            ? `Added ${addedCount} class feature(s).`
+            : `No class features are missing from this list (up to level ${sel.level}).`
+        );
+      };
+
       // Same idea as "+ Add Species Traits" above, but for a homebrew
       // Subclass's own leveled features (see Homebrew Content > Subclasses
       // and getHomebrewSubclassLevelFeatures) - only shown once the
@@ -17450,12 +17549,26 @@ class OverviewTracker extends MarkdownRenderChild {
 // otherwise - like this plugin's built-in Fighting Style/Weapon Mastery,
 // it does NOT automatically add numbers to AC, damage, etc.; the combat
 // math for those still has to be entered by hand elsewhere on the sheet.
-function renderMechanicEditor(parentEl, holder) {
-  const wrap = parentEl.createEl("div", { cls: "homebrew-mechanic-editor" });
-  wrap.createEl("div", {
-    cls: "action-modal-label",
-    text: "Mechanic (optional) - gives this a real interactive picker on the character sheet, same as built-in features like Fighting Style or Weapon Mastery",
-  });
+// opts.extra (v1.11.8, GitHub #9): this editor is one of the additional
+// mechanics in holder.extraMechanics - shows a "Mechanic N" header with a
+// Remove button instead of the intro, and no "+ Add another" of its own.
+function renderMechanicEditor(parentEl, holder, opts) {
+  const isExtra = !!(opts && opts.extra);
+  const wrap = parentEl.createEl("div", { cls: isExtra ? "homebrew-mechanic-editor homebrew-mechanic-extra" : "homebrew-mechanic-editor" });
+  if (isExtra) {
+    const head = wrap.createEl("div", { cls: "action-modal-row homebrew-mechanic-extra-head" });
+    head.createEl("span", { cls: "action-modal-label", text: `Mechanic ${opts.index || 2}` });
+    const removeBtn = head.createEl("button", { text: "Remove" });
+    removeBtn.onclick = (e) => {
+      e.preventDefault();
+      if (opts.onRemove) opts.onRemove();
+    };
+  } else {
+    wrap.createEl("div", {
+      cls: "action-modal-label",
+      text: "Mechanic (optional) - gives this a real interactive picker on the character sheet, same as built-in features like Fighting Style or Weapon Mastery",
+    });
+  }
 
   const typeRow = wrap.createEl("div", { cls: "action-modal-row" });
   const typeSelect = typeRow.createEl("select");
@@ -17471,7 +17584,7 @@ function renderMechanicEditor(parentEl, holder) {
     const opt = typeSelect.createEl("option", { text: label });
     opt.value = val;
   }
-  typeSelect.value = (holder.mechanic && holder.mechanic.type) || "none";
+  typeSelect.value = (holder.mechanic && holder.mechanic.type) || (opts && opts.defaultType) || "none";
 
   const bodyEl = wrap.createEl("div", { cls: "homebrew-mechanic-body" });
 
@@ -17909,6 +18022,47 @@ function renderMechanicEditor(parentEl, holder) {
   };
   typeSelect.onchange = renderBody;
   renderBody();
+
+  // ---- More mechanics on the same feature (v1.11.8, GitHub #9) ----
+  // Kept in holder.extraMechanics, next to the original holder.mechanic,
+  // so data saved this way still opens in older versions (they just see
+  // the first mechanic). See mechanicsOf / registerMechanic for how they
+  // combine.
+  if (!isExtra) {
+    const extrasWrap = wrap.createEl("div", { cls: "homebrew-mechanic-extras" });
+    const renderExtras = () => {
+      extrasWrap.empty();
+      if (!Array.isArray(holder.extraMechanics)) holder.extraMechanics = [];
+      holder.extraMechanics.forEach((_, i) => {
+        const sub = {
+          get mechanic() { return holder.extraMechanics[i]; },
+          set mechanic(v) { holder.extraMechanics[i] = v; },
+        };
+        renderMechanicEditor(extrasWrap, sub, {
+          extra: true,
+          index: i + 2,
+          defaultType: "statbonus",
+          onRemove: () => {
+            holder.extraMechanics.splice(i, 1);
+            renderExtras();
+          },
+        });
+      });
+      if (holder.extraMechanics.length) {
+        extrasWrap.createEl("p", {
+          cls: "setting-item-description",
+          text: "Stat bonuses and resistances can be added as often as you like, and bonuses to the same stat add up. A feature keeps one Choice, one Limited-use resource and one Granted action - a second one of those is ignored.",
+        });
+      }
+      const addBtn = extrasWrap.createEl("button", { cls: "action-btn-update homebrew-mechanic-add", text: "+ Add another mechanic" });
+      addBtn.onclick = (e) => {
+        e.preventDefault();
+        holder.extraMechanics.push(null);
+        renderExtras();
+      };
+    };
+    renderExtras();
+  }
 }
 
 // Fixed list offered by the Book field of the "Official WotC Content"
@@ -18038,7 +18192,7 @@ function openHomebrewClassWizard(existing, onSave, bookOptions) {
   const classFeaturesWrap = modal.createEl("div");
   // Deep-cloned so Cancel doesn't leave partial edits on the real settings object.
   const classFeatures = existing
-    ? (existing.features || []).map((f) => ({ ...f, mechanic: f.mechanic ? JSON.parse(JSON.stringify(f.mechanic)) : null }))
+    ? (existing.features || []).map((f) => ({ ...f, mechanic: f.mechanic ? JSON.parse(JSON.stringify(f.mechanic)) : null, extraMechanics: Array.isArray(f.extraMechanics) ? JSON.parse(JSON.stringify(f.extraMechanics)) : [] }))
     : [];
   const renderClassFeatures = () => {
     classFeaturesWrap.empty();
@@ -18092,7 +18246,7 @@ function openHomebrewClassWizard(existing, onSave, bookOptions) {
       book: bookField.getValue(),
       description: descInput.value,
       hitDie: Number(dieSelect.value) || 8,
-      features: classFeatures.filter((f) => f.name && f.name.trim()).map((f) => ({ ...f, name: f.name.trim() })),
+      features: classFeatures.filter((f) => f.name && f.name.trim()).map((f) => ({ ...f, name: f.name.trim(), extraMechanics: (f.extraMechanics || []).filter((m) => m && m.type) })),
     });
     overlay.remove();
   };
@@ -18152,7 +18306,7 @@ function openHomebrewSubclassWizard(existing, classOptions, onSave, bookOptions)
   // Deep-cloned so Cancel doesn't leave partial edits sitting on the real
   // settings object - only onSave's caller commits anything.
   const features = existing
-    ? (existing.features || []).map((f) => ({ ...f, mechanic: f.mechanic ? JSON.parse(JSON.stringify(f.mechanic)) : null }))
+    ? (existing.features || []).map((f) => ({ ...f, mechanic: f.mechanic ? JSON.parse(JSON.stringify(f.mechanic)) : null, extraMechanics: Array.isArray(f.extraMechanics) ? JSON.parse(JSON.stringify(f.extraMechanics)) : [] }))
     : [];
 
   const renderFeatures = () => {
@@ -18212,7 +18366,7 @@ function openHomebrewSubclassWizard(existing, classOptions, onSave, bookOptions)
       name,
       book: bookField.getValue(),
       description: subclassDescInput.value,
-      features: features.filter((f) => f.name && f.name.trim()).map((f) => ({ ...f, name: f.name.trim() })),
+      features: features.filter((f) => f.name && f.name.trim()).map((f) => ({ ...f, name: f.name.trim(), extraMechanics: (f.extraMechanics || []).filter((m) => m && m.type) })),
     });
     overlay.remove();
   };
@@ -18254,7 +18408,7 @@ function openHomebrewRaceWizard(existing, onSave, bookOptions) {
   modal.createEl("h4", { text: "Traits" });
   const traitsWrap = modal.createEl("div");
   const traits = existing
-    ? (existing.traits || []).map((t) => ({ ...t, mechanic: t.mechanic ? JSON.parse(JSON.stringify(t.mechanic)) : null }))
+    ? (existing.traits || []).map((t) => ({ ...t, mechanic: t.mechanic ? JSON.parse(JSON.stringify(t.mechanic)) : null, extraMechanics: Array.isArray(t.extraMechanics) ? JSON.parse(JSON.stringify(t.extraMechanics)) : [] }))
     : [];
 
   const renderTraits = () => {
@@ -18306,7 +18460,7 @@ function openHomebrewRaceWizard(existing, onSave, bookOptions) {
       name,
       book: bookField.getValue(),
       description: raceDescInput.value,
-      traits: traits.filter((t) => t.name && t.name.trim()).map((t) => ({ ...t, name: t.name.trim() })),
+      traits: traits.filter((t) => t.name && t.name.trim()).map((t) => ({ ...t, name: t.name.trim(), extraMechanics: (t.extraMechanics || []).filter((m) => m && m.type) })),
     });
     overlay.remove();
   };
@@ -18442,7 +18596,10 @@ function openHomebrewFeatureWizard(existing, onSave, bookOptions) {
   const descInput = descBlock.createEl("textarea", { cls: "feature-desc-textarea" });
   descInput.value = existing ? existing.description || "" : "";
 
-  const mechanicHolder = { mechanic: existing && existing.mechanic ? JSON.parse(JSON.stringify(existing.mechanic)) : null };
+  const mechanicHolder = {
+    mechanic: existing && existing.mechanic ? JSON.parse(JSON.stringify(existing.mechanic)) : null,
+    extraMechanics: existing && Array.isArray(existing.extraMechanics) ? JSON.parse(JSON.stringify(existing.extraMechanics)) : [],
+  };
   renderMechanicEditor(modal, mechanicHolder);
 
   const errorEl = modal.createEl("div", { cls: "homebrew-wizard-error" });
@@ -18462,6 +18619,7 @@ function openHomebrewFeatureWizard(existing, onSave, bookOptions) {
       book: bookField.getValue(),
       description: descInput.value,
       mechanic: mechanicHolder.mechanic,
+      extraMechanics: (mechanicHolder.extraMechanics || []).filter((m) => m && m.type),
     });
     overlay.remove();
   };
@@ -18544,6 +18702,10 @@ function buildHomebrewItemNote(data) {
     if (data.stealthDisadvantage) fm.push(`stealth_disadvantage: true`);
   }
 
+  if (data.category !== "Armor" && data.category !== "Shield" && parseSignedNumber(data.acBonus)) {
+    fm.push(`ac_bonus: ${parseSignedNumber(data.acBonus)}`);
+    if (data.acBonusNoArmor) fm.push("ac_bonus_no_armor: true");
+  }
   if (data.chargesMax) {
     fm.push(`charges_max: ${Number(data.chargesMax) || 0}`);
     fm.push(`charges_current: ${Number(data.chargesMax) || 0}`);
@@ -18786,6 +18948,21 @@ function openHomebrewItemWizard(onDone) {
     abilityBonusInputs[k] = inp;
   }
 
+  // -- AC bonus for items that aren't armor (v1.11.8, GitHub #10) --
+  const acItemSection = modal.createEl("div");
+  acItemSection.createEl("h4", { text: "AC Bonus (optional)" });
+  acItemSection.createEl("p", {
+    cls: "setting-item-description",
+    text: "For rings, cloaks and other items that raise Armor Class (Ring of Protection +1, Bracers of Defense +2). Counts while the item is equipped, and attuned if it requires attunement.",
+  });
+  const acItemRow = acItemSection.createEl("div", { cls: "action-modal-row" });
+  acItemRow.createEl("span", { cls: "action-modal-label", text: "AC bonus" });
+  const acItemBonusInput = acItemRow.createEl("input", { type: "text", cls: "action-modal-narrow" });
+  acItemBonusInput.placeholder = "0";
+  const acItemNoArmorRow = acItemSection.createEl("label", { cls: "action-modal-row" });
+  const acItemNoArmorCheckbox = acItemNoArmorRow.createEl("input", { type: "checkbox" });
+  acItemNoArmorRow.createEl("span", { text: " Only while wearing no armor and no shield" });
+
   // -- Charges (any category) --
   modal.createEl("h4", { text: "Charges (optional)" });
   const chargesRow = modal.createEl("div", { cls: "action-modal-row" });
@@ -18868,6 +19045,7 @@ function openHomebrewItemWizard(onDone) {
   const syncCategoryVisibility = () => {
     weaponSection.style.display = categorySelect.value === "Weapon" ? "" : "none";
     armorSection.style.display = categorySelect.value === "Armor" || categorySelect.value === "Shield" ? "" : "none";
+    acItemSection.style.display = categorySelect.value === "Armor" || categorySelect.value === "Shield" || categorySelect.value === "Weapon" ? "none" : "";
   };
   categorySelect.onchange = syncCategoryVisibility;
   syncCategoryVisibility();
@@ -18908,6 +19086,8 @@ function openHomebrewItemWizard(onDone) {
       armorClassBonus: aAcBonusInput.value.trim(),
       strengthRequirement: aStrInput.value.trim(),
       stealthDisadvantage: aStealthCheckbox.checked,
+      acBonus: acItemBonusInput.value.trim(),
+      acBonusNoArmor: acItemNoArmorCheckbox.checked,
       chargesMax: chargesMaxInput.value.trim(),
       chargesRecharge: chargesRechargeInput.value.trim(),
       abilityBonuses: Object.fromEntries(

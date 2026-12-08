@@ -4416,3 +4416,16 @@
   font-size: 0.9em;
   color: var(--text-muted);
 }
+
+/* Homebrew wizards: more than one mechanic per feature (v1.11.8) */
+.homebrew-mechanic-extra {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--background-modifier-border);
+}
+.homebrew-mechanic-extra-head {
+  justify-content: space-between;
+}
+.homebrew-mechanic-add {
+  margin-top: 8px;
+}
