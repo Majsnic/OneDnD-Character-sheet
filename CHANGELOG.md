@@ -2,7 +2,7 @@
 
 All notable changes to One DnD Character Sheet. Newest first.
 
-## Unreleased
+## 1.11.9 – 2026-12-08
 ### Fixed
 - **Spell pickers listed spells twice and offered other classes' spells** (Create Character, Update Character Sheet, Level Up). Spell notes from other compendiums named by slug (`mage-armor`, `absorb-elements-xge-converted`) didn't match the plugin's class lists, so they were offered to every class, and they appeared next to the plugin's own note of the same spell. Now:
   - each spell shows once by its real name ("Mage Armor"); when a vault has two notes of the same spell, the plugin-style note is used;
