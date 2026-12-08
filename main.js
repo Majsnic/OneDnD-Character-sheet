@@ -2201,13 +2201,13 @@ const FEATURE_CHOICE_DEFS = {
       const spellsByClassLevel = (cls) => {
         const byLevel = { 0: [], 1: [] };
         if (!app) return byLevel;
-        for (const sp of getAllSpellNotes(app)) {
+        for (const sp of uniqueSpellNotes(getAllSpellNotes(app))) {
           const lvl = Number(spellLevelOf(sp.fm, sp.file) ?? 0);
           if (lvl !== 0 && lvl !== 1) continue;
           const allowed =
             lvl === 0
-              ? cantripAllowedForClass(sp.file.basename, cls)
-              : spellAllowedForClass(sp.file.basename, cls);
+              ? spellOfferedToClass(sp, cls, true)
+              : spellOfferedToClass(sp, cls, false);
           if (allowed) byLevel[lvl].push(sp.file.basename);
         }
         byLevel[0].sort((a, b) => a.localeCompare(b));
@@ -11621,14 +11621,18 @@ async function warmSpellLevelCache(app, files) {
   for (const f of files || []) {
     if (!(f instanceof TFile)) continue;
     const fm = (app.metadataCache.getFileCache(f) || {}).frontmatter;
-    if (spellLevelOf(fm) !== undefined) continue;
+    // Also read for the classes line of spells the plugin's own class
+    // lists don't know (v1.11.9, see spellClassesFromNote).
+    const needClasses = !spellClassesFromNote({ file: null, fm: fm || {} }) && !SPELL_CLASS_LIST[spellNameOf({ file: f, fm: fm || {} })] && !CANTRIP_CLASS_LIST[spellNameOf({ file: f, fm: fm || {} })];
+    if (spellLevelOf(fm) !== undefined && !needClasses) continue;
     const mtime = f.stat ? f.stat.mtime : 0;
     const have = SPELL_LEVEL_TEXT_CACHE.get(f.path);
     if (have && have.mtime === mtime) continue;
     try {
-      const level = spellLevelFromText(await app.vault.cachedRead(f));
-      SPELL_LEVEL_TEXT_CACHE.set(f.path, { mtime, level });
-      if (level !== undefined) learned = true;
+      const text = await app.vault.cachedRead(f);
+      const level = spellLevelFromText(text);
+      SPELL_LEVEL_TEXT_CACHE.set(f.path, { mtime, level, classes: spellClassesFromText(text) });
+      if (level !== undefined && spellLevelOf(fm) === undefined) learned = true;
     } catch (e) {
       // Unreadable note - stays unknown.
     }
@@ -11641,6 +11645,110 @@ function hasSpellTag(tags) {
     const l = String(t).toLowerCase();
     return l === "#spell" || l === "#spells" || l.startsWith("#spell/");
   });
+}
+
+// ---- One name per spell, whatever its note is called (v1.11.9) ----
+// Spell notes from other compendiums are often named by slug
+// ("mage-armor", "absorb-elements-xge-converted"). The class lists
+// (SPELL_CLASS_LIST / CANTRIP_CLASS_LIST) and SRD_SPELL_NAMES are keyed by
+// the real name ("Mage Armor"), so a slug note matched none of them and
+// passed for every class - a Cleric was offered Magic Missile - and showed
+// up next to the plugin's own note of the same spell (Discord report,
+// 2026-12-08). canonicalSpellName("mage-armor") -> "Mage Armor"; trailing
+// source tags ("-xge-converted") are dropped one word at a time until a
+// known spell matches.
+let SPELL_NAME_INDEX = null;
+let SPELL_NAME_INDEX_SIZE = -1;
+function spellNameKey(n) {
+  return String(n || "").toLowerCase().replace(/[^a-z0-9]+/g, "");
+}
+function canonicalSpellName(raw) {
+  const size = Object.keys(SPELL_CLASS_LIST).length + Object.keys(CANTRIP_CLASS_LIST).length + SRD_SPELL_NAMES.size;
+  if (!SPELL_NAME_INDEX || size !== SPELL_NAME_INDEX_SIZE) {
+    SPELL_NAME_INDEX = new Map();
+    for (const n of [...SRD_SPELL_NAMES, ...Object.keys(CANTRIP_CLASS_LIST), ...Object.keys(SPELL_CLASS_LIST)]) SPELL_NAME_INDEX.set(spellNameKey(n), n);
+    SPELL_NAME_INDEX_SIZE = size;
+  }
+  const words = String(raw || "").toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+  for (let drop = 0; drop <= Math.min(3, words.length - 1); drop++) {
+    const hit = SPELL_NAME_INDEX.get(words.slice(0, words.length - drop).join(""));
+    if (hit) return hit;
+  }
+  return null;
+}
+// The spell's name for display and for the class / SRD checks: a known
+// spell's real name, else the note's own name / title property, else a
+// slug turned into words ("my-homebrew-bolt" -> "My Homebrew Bolt"), else
+// the note name as it is.
+function spellNameOf(sp) {
+  const base = sp && sp.file ? sp.file.basename : "";
+  const fm = (sp && sp.fm) || {};
+  const own = ["name", "title"].map((k) => fm[k]).find((v) => typeof v === "string" && v.trim());
+  const known = canonicalSpellName(own || base);
+  if (known) return known;
+  if (own) return own.trim();
+  if (/^[a-z0-9]+(?:-[a-z0-9]+)+$/.test(base)) {
+    const words = base.split("-");
+    while (words.length > 1 && SPELL_SOURCE_TAG_WORDS.has(words[words.length - 1])) words.pop();
+    const small = new Set(["of", "and", "the", "from", "with", "to", "into", "on", "in", "or", "a"]);
+    return words.map((w, i) => (i > 0 && small.has(w) ? w : w.charAt(0).toUpperCase() + w.slice(1))).join(" ");
+  }
+  return base;
+}
+// Book / converter tags that slug names often end with ("-xge-converted").
+const SPELL_SOURCE_TAG_WORDS = new Set(["converted", "xge", "tce", "phb", "xphb", "dmg", "scag", "ee", "eepc", "ftd", "ggr", "egw", "ai", "idrotf", "srd", "srd5", "2014", "2024", "5e", "homebrew", "hb"]);
+// Classes a spell note itself names, for spells that aren't in the
+// plugin's own class lists: a classes / class / spell_lists property, a
+// "spell/class/cleric" style tag, or the "(Cleric, Paladin)" after the
+// "Level 1 Enchantment" line in its text (read by warmSpellLevelCache).
+// null = the note doesn't say.
+function spellClassesFromNote(sp) {
+  const fm = (sp && sp.fm) || {};
+  const norm = (v) => (Array.isArray(v) ? v : String(v).split(/[,;]/)).map((x) => String(x).replace(/\[\[|\]\]/g, "").split("|").pop().trim()).filter(Boolean);
+  for (const k of ["classes", "Classes", "class", "Class", "spell_lists", "spellLists", "Spell lists", "lists"]) {
+    if (fm[k] != null && fm[k] !== "") {
+      const v = norm(fm[k]);
+      if (v.length) return v;
+    }
+  }
+  const raw = fm.tags || fm.tag;
+  const tags = (Array.isArray(raw) ? raw : raw ? String(raw).split(/[\s,]+/) : []).map((t) => String(t).toLowerCase().replace(/^#/, ""));
+  const fromTags = tags.map((t) => /(?:^|\/)class(?:es)?\/([a-z-]+)$/.exec(t)).filter(Boolean).map((m) => m[1]);
+  if (fromTags.length) return fromTags;
+  const c = sp && sp.file && SPELL_LEVEL_TEXT_CACHE.get(sp.file.path);
+  return c && Array.isArray(c.classes) && c.classes.length ? c.classes : null;
+}
+function spellClassesFromText(text) {
+  const body = String(text || "").replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, "").slice(0, 2000);
+  const m =
+    new RegExp(`(?<![a-z])level\\s+\\d\\s+${SPELL_SCHOOL_RE}\\s*\\(([^)]+)\\)`, "i").exec(body) ||
+    new RegExp(`(?<![a-z])${SPELL_SCHOOL_RE}\\s+cantrip\\s*\\(([^)]+)\\)`, "i").exec(body);
+  return m ? m[1].split(",").map((x) => x.trim()).filter(Boolean) : null;
+}
+// Whether a picker offers this spell to a class: the plugin's own class
+// list when it knows the spell, otherwise the classes the note names,
+// otherwise yes (nothing says otherwise - homebrew spells stay usable).
+function spellOfferedToClass(sp, className, isCantrip) {
+  const name = spellNameOf(sp);
+  const list = isCantrip ? CANTRIP_CLASS_LIST[name] : SPELL_CLASS_LIST[name];
+  if (list && list.length) return list.includes(className);
+  const own = spellClassesFromNote(sp);
+  if (own) return own.some((c) => String(c).toLowerCase() === String(className || "").toLowerCase());
+  return true;
+}
+// getAllSpellNotes for pickers: one entry per spell. When a vault holds
+// the same spell twice (the plugin's own note and another compendium's),
+// the plugin-style note ("Spell level" property) wins, then the note
+// named exactly like the spell.
+function uniqueSpellNotes(list) {
+  const byKey = new Map();
+  const score = (sp) => (sp.fm && sp.fm["Spell level"] !== undefined ? 2 : 0) + (sp.file.basename === spellNameOf(sp) ? 1 : 0);
+  for (const sp of list || []) {
+    const key = spellNameKey(spellNameOf(sp));
+    const have = byKey.get(key);
+    if (!have || score(sp) > score(have)) byKey.set(key, sp);
+  }
+  return Array.from(byKey.values());
 }
 
 function getAllSpellNotes(app) {
@@ -15839,12 +15947,12 @@ class OverviewTracker extends MarkdownRenderChild {
             cls: "stat-subheader",
             text: gained != null ? `New Spells (choose ${gained})` : "New Spells",
           });
-          const allSpells = getAllSpellNotes(this.app);
+          const allSpells = uniqueSpellNotes(getAllSpellNotes(this.app));
           const accessible = allSpells.filter((sp) => {
             const lvl = Number(spellLevelOf(sp.fm, sp.file) ?? 0);
             if (lvl === 0 || lvl > newMaxLvl) return false;
             if (existingSpellNames.has(sp.file.basename)) return false;
-            return spellAllowedForClass(sp.file.basename, cantripListClass);
+            return spellOfferedToClass(sp, cantripListClass, false);
           });
           if (!accessible.length) {
             body.createEl("div", {
@@ -15865,7 +15973,7 @@ class OverviewTracker extends MarkdownRenderChild {
               byLevel[lvl]
                 .sort((a, b) => a.file.basename.localeCompare(b.file.basename))
                 .forEach((sp) => {
-                  const opt = group.createEl("option", { text: sp.file.basename });
+                  const opt = group.createEl("option", { text: spellNameOf(sp) });
                   opt.value = sp.file.basename;
                 });
             }
@@ -16672,7 +16780,7 @@ class OverviewTracker extends MarkdownRenderChild {
 
       if (!qualifying.length) return false;
 
-      const allSpells = getAllSpellNotes(this.app);
+      const allSpells = uniqueSpellNotes(getAllSpellNotes(this.app));
       const edition = "2024";
       const qualifyingNames = new Set(qualifying.map((c) => c.className));
       wizardState.spellSelections = wizardState.spellSelections.filter((s) => qualifyingNames.has(s.className));
@@ -16706,9 +16814,9 @@ class OverviewTracker extends MarkdownRenderChild {
         const accessible = allSpells.filter((sp) => {
           const lvl = Number(spellLevelOf(sp.fm, sp.file) ?? 0);
           if (lvl === 0) {
-            return canHaveCantrips && cantripAllowedForClass(sp.file.basename, cantripListClass);
+            return canHaveCantrips && spellOfferedToClass(sp, cantripListClass, true);
           }
-          return lvl > 0 && lvl <= maxLvl && spellAllowedForClass(sp.file.basename, cantripListClass);
+          return lvl > 0 && lvl <= maxLvl && spellOfferedToClass(sp, cantripListClass, false);
         });
 
         const section = page2El.createEl("div", { cls: "wizard-spell-section" });
@@ -16838,7 +16946,7 @@ class OverviewTracker extends MarkdownRenderChild {
             attr: { multiple: true, size: String(Math.min(Math.max(names.length, 1), 8)) },
           });
           for (const sp of names) {
-            const opt = select.createEl("option", { text: sp.file.basename });
+            const opt = select.createEl("option", { text: spellNameOf(sp) });
             opt.value = sp.file.basename;
             if (preselected.has(sp.file.basename)) opt.selected = true;
           }
@@ -22873,7 +22981,7 @@ async function readAtlasSpellTexts(app, mainFile) {
         // Same read tells the level of a spell note from another compendium
         // that keeps it only in its text (see spellLevelOf).
         const ffm = (app.metadataCache.getFileCache(file) || {}).frontmatter;
-        if (spellLevelOf(ffm) === undefined) SPELL_LEVEL_TEXT_CACHE.set(file.path, { mtime: file.stat ? file.stat.mtime : 0, level: spellLevelFromText(raw) });
+        SPELL_LEVEL_TEXT_CACHE.set(file.path, { mtime: file.stat ? file.stat.mtime : 0, level: spellLevelOf(ffm) === undefined ? spellLevelFromText(raw) : undefined, classes: spellClassesFromText(raw) });
         const desc = atlasSpellDescription(raw);
         if (desc) map.set(file.path, desc);
       } catch (e) {
@@ -25532,10 +25640,10 @@ module.exports = class Dnd2024CharacterSheetPlugin extends Plugin {
           if (def !== magicInitiateDef || !this.app) continue;
           const preferredClass = BEGINNER_MAGIC_INITIATE_CLASS_BY_BACKGROUND[answers.backgroundName] || "Cleric";
           const byLevel = { 0: [], 1: [] };
-          for (const sp of getAllSpellNotes(this.app)) {
+          for (const sp of uniqueSpellNotes(getAllSpellNotes(this.app))) {
             const lvl = Number(spellLevelOf(sp.fm, sp.file) ?? 0);
             if (lvl !== 0 && lvl !== 1) continue;
-            const allowed = lvl === 0 ? cantripAllowedForClass(sp.file.basename, preferredClass) : spellAllowedForClass(sp.file.basename, preferredClass);
+            const allowed = lvl === 0 ? spellOfferedToClass(sp, preferredClass, true) : spellOfferedToClass(sp, preferredClass, false);
             if (allowed) byLevel[lvl].push(sp.file.basename);
           }
           byLevel[0].sort((a, b) => a.localeCompare(b));
@@ -25650,11 +25758,11 @@ module.exports = class Dnd2024CharacterSheetPlugin extends Plugin {
           ? preparedSpellsCapFor(answers.className, classLevel, abilityMod)
           : spellsKnownCapFor(answers.className, classLevel);
 
-        const accessibleSpells = getAllSpellNotes(this.app).filter((sp) => {
-          if (contentLevel === "srd" && !SRD_SPELL_NAMES.has(sp.file.basename)) return false;
+        const accessibleSpells = uniqueSpellNotes(getAllSpellNotes(this.app)).filter((sp) => {
+          if (contentLevel === "srd" && !SRD_SPELL_NAMES.has(spellNameOf(sp))) return false;
           const lvl = Number(spellLevelOf(sp.fm, sp.file) ?? 0);
-          if (lvl === 0) return canHaveCantrips && cantripAllowedForClass(sp.file.basename, answers.className);
-          return lvl > 0 && lvl <= maxLvl && spellAllowedForClass(sp.file.basename, answers.className);
+          if (lvl === 0) return canHaveCantrips && spellOfferedToClass(sp, answers.className, true);
+          return lvl > 0 && lvl <= maxLvl && spellOfferedToClass(sp, answers.className, false);
         });
         const accessibleCantrips = accessibleSpells.filter((sp) => Number(spellLevelOf(sp.fm, sp.file) ?? 0) === 0).map((sp) => sp.file.basename);
         const accessibleByLevel = {};
@@ -25920,7 +26028,7 @@ module.exports = class Dnd2024CharacterSheetPlugin extends Plugin {
 
       if (!qualifying.length) return false;
 
-      const allSpells = getAllSpellNotes(this.app);
+      const allSpells = uniqueSpellNotes(getAllSpellNotes(this.app));
       const edition = "2024";
       // Keep only selections still relevant to the current qualifying set
       // (in case the user went Back and changed classes on Page 1).
@@ -25976,12 +26084,12 @@ module.exports = class Dnd2024CharacterSheetPlugin extends Plugin {
         // the SRD 5.2.1 spell list (SRD_SPELL_NAMES above), same as it does
         // for Species/Class/Subclass/Background.
         const accessible = allSpells.filter((sp) => {
-          if (contentLevel === "srd" && !SRD_SPELL_NAMES.has(sp.file.basename)) return false;
+          if (contentLevel === "srd" && !SRD_SPELL_NAMES.has(spellNameOf(sp))) return false;
           const lvl = Number(spellLevelOf(sp.fm, sp.file) ?? 0);
           if (lvl === 0) {
-            return canHaveCantrips && cantripAllowedForClass(sp.file.basename, cantripListClass);
+            return canHaveCantrips && spellOfferedToClass(sp, cantripListClass, true);
           }
-          return lvl > 0 && lvl <= maxLvl && spellAllowedForClass(sp.file.basename, cantripListClass);
+          return lvl > 0 && lvl <= maxLvl && spellOfferedToClass(sp, cantripListClass, false);
         });
 
         const section = page2El.createEl("div", { cls: "wizard-spell-section" });
@@ -26110,7 +26218,7 @@ module.exports = class Dnd2024CharacterSheetPlugin extends Plugin {
             attr: { multiple: true, size: String(Math.min(Math.max(names.length, 1), 8)) },
           });
           for (const sp of names) {
-            const opt = select.createEl("option", { text: sp.file.basename });
+            const opt = select.createEl("option", { text: spellNameOf(sp) });
             opt.value = sp.file.basename;
             if (preselected.has(sp.file.basename)) opt.selected = true;
           }

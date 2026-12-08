@@ -2,6 +2,12 @@
 
 All notable changes to One DnD Character Sheet. Newest first.
 
+## Unreleased
+### Fixed
+- **Spell pickers listed spells twice and offered other classes' spells** (Create Character, Update Character Sheet, Level Up). Spell notes from other compendiums named by slug (`mage-armor`, `absorb-elements-xge-converted`) didn't match the plugin's class lists, so they were offered to every class, and they appeared next to the plugin's own note of the same spell. Now:
+  - each spell shows once by its real name ("Mage Armor"); when a vault has two notes of the same spell, the plugin-style note is used;
+  - the class check uses that real name; for spells the plugin doesn't know, it reads the classes from the note itself (a `classes` property, `spell/class/...` tags, or the "Level 1 Abjuration (Druid, Ranger, …)" line).
+
 ## 1.11.8 – 2026-12-08
 ### Fixed
 - **Spells from other spell compendiums landed under Cantrips** (Atlas VTT character card, Spells tab, Create / Level Up wizards). The sheet only read the level from the `Spell level` property used by its own spell notes, so notes from SRD 5.2.1 vaults or other importers counted as level 0. It now also reads:
