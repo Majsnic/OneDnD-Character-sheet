@@ -7815,12 +7815,15 @@ function dieFaces(dieStr) {
 // option per line; ActionsTracker.renderFeatureBlock shows the leading
 // "Damage." / "Grapple." / "Shove." in italics (UNARMED_OPTION_LABELS).
 const UNARMED_OPTION_LABELS = ["Damage.", "Grapple.", "Shove."];
-function unarmedStrikeDescription(damageLine, saveDc) {
+function unarmedStrikeDescription(damageLine, saveDc, dcAbility) {
+  // The DC keeps its formula in brackets, like the damage line does, so
+  // players can see how it's worked out.
+  const dc = `DC ${saveDc} (8 + Proficiency Bonus + ${dcAbility || "Strength"} modifier)`;
   return [
     "You make a melee attack that involves using your body to deal one of the following effects:",
     `Damage. You make an attack roll against the creature, and on a hit, you deal ${damageLine}.`,
-    `Grapple. The target must succeed on a Strength or Dexterity saving throw (it chooses which) against DC ${saveDc}, or it has the Grappled condition.`,
-    `Shove. The target must succeed on a Strength or Dexterity saving throw (it chooses which) against DC ${saveDc}, or you either push it 5 feet away or give it the Prone condition.`,
+    `Grapple. The target must succeed on a Strength or Dexterity saving throw (it chooses which) against ${dc}, or it has the Grappled condition.`,
+    `Shove. The target must succeed on a Strength or Dexterity saving throw (it chooses which) against ${dc}, or you either push it 5 feet away or give it the Prone condition.`,
   ].join("\n");
 }
 
@@ -7855,7 +7858,8 @@ function computeUnarmedStrikeAction(strMod, dexMod, profBonus, race, monkLevel) 
       damage_type: natural.damageType,
       description: unarmedStrikeDescription(
         `${damage} ${natural.damageType} damage (${natural.traitName}${isMonk ? " and Martial Arts" : ""}: ${die} + your ${abilityLabel} modifier)`,
-        saveDc
+        saveDc,
+        isMonk ? "Strength or Dexterity" : "Strength"
       ),
     };
   }
@@ -7870,7 +7874,8 @@ function computeUnarmedStrikeAction(strMod, dexMod, profBonus, race, monkLevel) 
       damage_type: "Bludgeoning",
       description: unarmedStrikeDescription(
         `${damage} Bludgeoning damage (Martial Arts: ${martialArtsDie} + your ${abilityLabel} modifier, whichever is higher)`,
-        saveDc
+        saveDc,
+        isMonk ? "Strength or Dexterity" : "Strength"
       ),
     };
   }
@@ -7881,7 +7886,7 @@ function computeUnarmedStrikeAction(strMod, dexMod, profBonus, race, monkLevel) 
     hit,
     damage: String(Math.max(0, 1 + abilityMod)),
     damage_type: "Bludgeoning",
-    description: unarmedStrikeDescription(`${Math.max(0, 1 + abilityMod)} Bludgeoning damage (1 + your Strength modifier)`, saveDc),
+    description: unarmedStrikeDescription(`${Math.max(0, 1 + abilityMod)} Bludgeoning damage (1 + your Strength modifier)`, saveDc, "Strength"),
   };
 }
 
