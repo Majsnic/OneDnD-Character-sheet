@@ -7,6 +7,7 @@ All notable changes to One DnD Character Sheet. Newest first.
 - **Show any feature on the Actions tab.** Features tab → Edit Features has a new **Show on Actions tab** choice for each feature: Automatic, Action, Bonus Action, Reaction, Other, or Don't show. A feature with uses, homebrew ones included, then gets a row with its Uses boxes in that section, like Channel Divinity, and ticking either one updates both. Automatic keeps the plugin's own rule (Rage, Second Wind, Channel Divinity…); Don't show hides even those.
 ### Fixed
 - Saving **Edit Features** no longer drops data stored on a feature that the window doesn't show.
+- Cleared the Obsidian community page's CSS warnings: no `!important`, `:has()` or multi-column properties left in `styles.css`. The look is unchanged.
 
 ## 1.11.9 – 2026-12-08
 ### Fixed

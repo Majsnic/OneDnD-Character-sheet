@@ -15078,6 +15078,17 @@ class OverviewTracker extends MarkdownRenderChild {
 
     // ---- Display labels ----
     const flexRow = el.createEl("div", { cls: "overview-flex-row" });
+    // Mark the block directly inside the callout's content that holds this
+    // card, for styles.css's "card fills its box" rule (replaces a
+    // :has(.overview-flex-row) selector, v1.12.0). The element may not be
+    // in the page yet on first render, so try again a moment later.
+    const markWrap = () => {
+      let node = el;
+      while (node && node.parentElement && !node.parentElement.classList.contains("callout-content")) node = node.parentElement;
+      if (node && node.parentElement) node.classList.add("dnd-sheet-overview-wrap");
+      return !!(node && node.parentElement);
+    };
+    if (!markWrap()) setTimeout(markWrap, 50);
     const leftCol = flexRow.createEl("div", { cls: "overview-left-col" });
 
     const labelLine = (label, value) => {
