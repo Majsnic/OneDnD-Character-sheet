@@ -2,6 +2,12 @@
 
 All notable changes to One DnD Character Sheet. Newest first.
 
+## Unreleased
+### Added
+- **Show any feature on the Actions tab.** Features tab → Edit Features has a new **Show on Actions tab** choice for each feature: Automatic, Action, Bonus Action, Reaction, Other, or Don't show. A feature with uses, homebrew ones included, then gets a row with its Uses boxes in that section, like Channel Divinity, and ticking either one updates both. Automatic keeps the plugin's own rule (Rage, Second Wind, Channel Divinity…); Don't show hides even those.
+### Fixed
+- Saving **Edit Features** no longer drops data stored on a feature that the window doesn't show.
+
 ## 1.11.9 – 2026-12-08
 ### Fixed
 - **Spell pickers listed spells twice and offered other classes' spells** (Create Character, Update Character Sheet, Level Up). Spell notes from other compendiums named by slug (`mage-armor`, `absorb-elements-xge-converted`) didn't match the plugin's class lists, so they were offered to every class, and they appeared next to the plugin's own note of the same spell. Now:

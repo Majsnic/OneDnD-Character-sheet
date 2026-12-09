@@ -8145,7 +8145,11 @@ async function resyncInventoryEffects(app, mainFile, overrideItems) {
   const featuresFm = (app.metadataCache.getFileCache(featuresFile) || {}).frontmatter || {};
   for (const feat of featuresFm.limited_uses || []) {
     if (!feat || !String(feat.name || "").trim()) continue;
-    const def = findFeatureActionDef(feat.name);
+    // The player's own "Show on Actions tab" choice (Features tab > Edit
+    // Features) wins over the built-in rule; "none" hides the row.
+    const ownType = String(feat.action_type || "");
+    if (ownType === "none") continue;
+    const def = ownType ? { actionType: ownType } : findFeatureActionDef(feat.name);
     if (!def) continue;
     generatedActions.push({
       name: feat.name,
@@ -9932,6 +9936,27 @@ class FeaturesTracker extends MarkdownRenderChild {
       }
       categorySelect.value = existingCategory;
 
+      // "Show on Actions tab" (v1.11.10): puts any feature with uses -
+      // homebrew ones included - on the Actions tab with its checkboxes,
+      // like Channel Divinity. Automatic = the plugin's own rule (built-in
+      // features such as Rage or Second Wind), Don't show = hide even those.
+      const actionRow = modal.createEl("div", { cls: "action-modal-row" });
+      actionRow.createEl("span", { cls: "action-modal-label", text: "Show on Actions tab" });
+      const actionSelect = actionRow.createEl("select");
+      const autoDef = findFeatureActionDef(item.name);
+      for (const [value, label] of [
+        ["", autoDef ? `Automatic (${autoDef.actionType})` : "Automatic (not shown)"],
+        ["Action", "Action"],
+        ["Bonus Action", "Bonus Action"],
+        ["Reaction", "Reaction"],
+        ["Other", "Other"],
+        ["none", "Don't show"],
+      ]) {
+        const opt = actionSelect.createEl("option", { text: label });
+        opt.value = value;
+      }
+      actionSelect.value = item.action_type || "";
+
       const state = { deleted: false };
       delBtn.onclick = () => {
         state.deleted = true;
@@ -9940,9 +9965,10 @@ class FeaturesTracker extends MarkdownRenderChild {
         statsRow.style.opacity = "0.35";
         poolRow.style.opacity = "0.35";
         categoryRow.style.opacity = "0.35";
+        actionRow.style.opacity = "0.35";
         row.style.textDecoration = "line-through";
       };
-      return { state, nameInput, descInput, maxInput, usesPicker, restSelect, poolCb, categorySelect, prevUsed: item.used || 0 };
+      return { state, item, nameInput, descInput, maxInput, usesPicker, restSelect, poolCb, categorySelect, actionSelect, prevUsed: item.used || 0 };
     });
 
     const btnRow2 = modal.createEl("div", { cls: "action-modal-btnrow" });
@@ -9955,7 +9981,14 @@ class FeaturesTracker extends MarkdownRenderChild {
         .filter((r) => !r.state.deleted)
         .map((r) => {
           const picked = r.usesPicker.value(this.app, this.mainFile);
-          return {
+          // Keep everything else the entry carries (v1.11.10) - this used
+          // to rebuild each entry from the fields above only, dropping the
+          // rest on every save.
+          const kept = { ...(r.item || {}) };
+          delete kept.max_formula;
+          delete kept.action_type;
+          const entry = {
+            ...kept,
             name: r.nameInput.value,
             description: r.descInput.value,
             max: picked.max,
@@ -9965,6 +9998,8 @@ class FeaturesTracker extends MarkdownRenderChild {
             pool: r.poolCb.checked,
             category: r.categorySelect.value,
           };
+          if (r.actionSelect.value) entry.action_type = r.actionSelect.value;
+          return entry;
         });
       let resultFm;
       await this.app.fileManager.processFrontMatter(this.subFile, (fm) => {
