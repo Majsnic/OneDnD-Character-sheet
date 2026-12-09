@@ -8070,7 +8070,10 @@ function cantripHitText(attackSave, spellStats) {
 // pre-write (un-equipped) data and silently sync nothing. Every caller
 // that just wrote inventory_list itself should pass that array straight
 // through here rather than trust the cache to already reflect it.
-async function resyncInventoryEffects(app, mainFile, overrideItems) {
+// opts.featuresFm (v1.12.0): the Features companion's frontmatter just
+// written by the caller, used instead of a metadataCache read that can lag
+// a moment behind that write (Edit Features > Show on Actions tab).
+async function resyncInventoryEffects(app, mainFile, overrideItems, opts) {
   let items;
   if (overrideItems) {
     items = overrideItems;
@@ -8142,7 +8145,7 @@ async function resyncInventoryEffects(app, mainFile, overrideItems) {
   // ActionsTracker.render()) writes straight back into that same
   // Features-tab entry rather than a second independent counter.
   const featuresFile = await ensureFeaturesSubFile(app, mainFile);
-  const featuresFm = (app.metadataCache.getFileCache(featuresFile) || {}).frontmatter || {};
+  const featuresFm = (opts && opts.featuresFm) || (app.metadataCache.getFileCache(featuresFile) || {}).frontmatter || {};
   for (const feat of featuresFm.limited_uses || []) {
     if (!feat || !String(feat.name || "").trim()) continue;
     // The player's own "Show on Actions tab" choice (Features tab > Edit
@@ -10011,6 +10014,15 @@ class FeaturesTracker extends MarkdownRenderChild {
       });
       overlay.remove();
       await this.render(resultFm);
+      // The Actions tab mirrors features (Show on Actions tab, uses, names):
+      // rebuild its rows from the list just saved and redraw an open
+      // Actions tab right away, instead of on the next note reload.
+      try {
+        const actionsFm = await resyncInventoryEffects(this.app, this.mainFile, undefined, { featuresFm: resultFm });
+        if (actionsFm) await refreshLiveActionsTrackers(this.mainFile.path, actionsFm);
+      } catch (e) {
+        console.error("D&D Character Sheet: Actions tab refresh after Edit Features failed", e);
+      }
     };
 
     activeDocument.body.appendChild(overlay);
