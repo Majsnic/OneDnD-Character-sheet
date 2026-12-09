@@ -3053,9 +3053,28 @@
        desktop rule above - see that rule's comment.
        2026-11-09: dropped the trailing 56px "Type" track too - see the
        desktop rule's comment. */
-    grid-template-columns: minmax(90px, 1fr) 42px 42px 34px;
-    gap: 8px;
+    /* v1.12.0: two rows, like the Spells tab on a phone - the name gets
+       the full width on top, and Range / Hit-DC / Damage share the row
+       under it (same for the NAME / RANGE / HIT/DC / DAMAGE header), so
+       the four headers no longer run into each other. */
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-areas:
+      "name  name name"
+      "range hit  dmg";
+    gap: 2px 8px;
     font-size: 0.92em;
+  }
+  .dnd-sheet.dnd-sheet.dnd-sheet .action-card > *:nth-child(1) {
+    grid-area: name;
+  }
+  .dnd-sheet.dnd-sheet.dnd-sheet .action-card > *:nth-child(2) {
+    grid-area: range;
+  }
+  .dnd-sheet.dnd-sheet.dnd-sheet .action-card > *:nth-child(3) {
+    grid-area: hit;
+  }
+  .dnd-sheet.dnd-sheet.dnd-sheet .action-card > *:nth-child(4) {
+    grid-area: dmg;
   }
   /* ---- Spells tab, phone width: DnD Beyond mobile's 2-row spell card.
      Row 1 is the spell name (left) and the Cast button (right), with the
