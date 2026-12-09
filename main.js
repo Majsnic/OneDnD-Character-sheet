@@ -7818,7 +7818,7 @@ const UNARMED_OPTION_LABELS = ["Damage.", "Grapple.", "Shove."];
 function unarmedStrikeDescription(damageLine, saveDc, dcAbility) {
   // The DC keeps its formula in brackets, like the damage line does, so
   // players can see how it's worked out.
-  const dc = `DC ${saveDc} (8 + Proficiency Bonus + ${dcAbility || "Strength"} modifier)`;
+  const dc = `DC ${saveDc} (8 + Prof. Bonus + ${dcAbility || "Str."})`;
   return [
     "You make a melee attack that involves using your body to deal one of the following effects:",
     `Damage. You make an attack roll against the creature, and on a hit, you deal ${damageLine}.`,
@@ -7857,9 +7857,9 @@ function computeUnarmedStrikeAction(strMod, dexMod, profBonus, race, monkLevel) 
       damage,
       damage_type: natural.damageType,
       description: unarmedStrikeDescription(
-        `${damage} ${natural.damageType} damage (${natural.traitName}${isMonk ? " and Martial Arts" : ""}: ${die} + your ${abilityLabel} modifier)`,
+        `${damage} ${natural.damageType} damage (${natural.traitName}${isMonk ? " / Martial Arts" : ""}: ${die} + ${isMonk ? "Str./Dex." : "Str."})`,
         saveDc,
-        isMonk ? "Strength or Dexterity" : "Strength"
+        isMonk ? "Str./Dex." : "Str."
       ),
     };
   }
@@ -7873,9 +7873,9 @@ function computeUnarmedStrikeAction(strMod, dexMod, profBonus, race, monkLevel) 
       damage,
       damage_type: "Bludgeoning",
       description: unarmedStrikeDescription(
-        `${damage} Bludgeoning damage (Martial Arts: ${martialArtsDie} + your ${abilityLabel} modifier, whichever is higher)`,
+        `${damage} Bludgeoning damage (Martial Arts: ${martialArtsDie} + Str./Dex.)`,
         saveDc,
-        isMonk ? "Strength or Dexterity" : "Strength"
+        "Str./Dex."
       ),
     };
   }
@@ -7886,7 +7886,7 @@ function computeUnarmedStrikeAction(strMod, dexMod, profBonus, race, monkLevel) 
     hit,
     damage: String(Math.max(0, 1 + abilityMod)),
     damage_type: "Bludgeoning",
-    description: unarmedStrikeDescription(`${Math.max(0, 1 + abilityMod)} Bludgeoning damage (1 + your Strength modifier)`, saveDc, "Strength"),
+    description: unarmedStrikeDescription(`${Math.max(0, 1 + abilityMod)} Bludgeoning damage (1 + Str.)`, saveDc, "Str."),
   };
 }
 
@@ -10367,8 +10367,21 @@ class ActionsTracker extends MarkdownRenderChild {
         const lineEl = box.createEl("div");
         const label = UNARMED_OPTION_LABELS.find((l) => line.startsWith(l + " "));
         if (label) {
-          lineEl.createEl("em", { text: label });
-          lineEl.appendText(line.slice(label.length));
+          // Option name in bold italics, and the character's own numbers
+          // (the damage after "deal", and "DC 14") in bold.
+          lineEl.createEl("strong").createEl("em", { text: label });
+          const rest = line.slice(label.length);
+          const re = /(deal )([^ ]+(?: [+-] \d+)?)(?= )|DC \d+/g;
+          let last = 0;
+          let m;
+          while ((m = re.exec(rest))) {
+            const boldText = m[2] !== undefined ? m[2] : m[0];
+            const start = m[2] !== undefined ? m.index + m[1].length : m.index;
+            lineEl.appendText(rest.slice(last, start));
+            lineEl.createEl("strong", { text: boldText });
+            last = start + boldText.length;
+          }
+          lineEl.appendText(rest.slice(last));
         } else {
           lineEl.setText(line);
         }
