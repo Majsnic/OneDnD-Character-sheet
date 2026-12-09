@@ -10,6 +10,7 @@ All notable changes to One DnD Character Sheet. Newest first.
 - **Edit Features** shows each feature in its own framed box, so it's clear which settings belong to which feature.
 - The ability score boxes show the modifier centred between the ability name and the score.
 - On a phone, the Actions tab's attack table puts the name on its own line with Range / Hit-DC / Damage underneath (like the Spells tab), so the column headers no longer overlap.
+- **Unarmed Strike** card lists its three options like D&D Beyond (*Damage*, *Grapple*, *Shove*), with your own damage and Grapple / Shove save DC filled in (Monks: Martial Arts die, and the better of Strength or Dexterity for the DC).
 - Cleared the Obsidian community page's CSS warnings: no `!important`, `:has()` or multi-column properties left in `styles.css`. The look is unchanged.
 
 ## 1.11.9 – 2026-12-08

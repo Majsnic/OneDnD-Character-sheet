@@ -7810,6 +7810,20 @@ function dieFaces(dieStr) {
 // that for a damage die of a different type instead, and Martial Arts
 // (monkLevel > 0) above for the Monk class feature that replaces the flat
 // bonus with a scaling die and allows Dexterity instead of Strength.
+// The Unarmed Strike's three options, worded like D&D Beyond / SRD 5.2.1
+// (v1.12.0), with this character's own damage and save DC filled in. One
+// option per line; ActionsTracker.renderFeatureBlock shows the leading
+// "Damage." / "Grapple." / "Shove." in italics (UNARMED_OPTION_LABELS).
+const UNARMED_OPTION_LABELS = ["Damage.", "Grapple.", "Shove."];
+function unarmedStrikeDescription(damageLine, saveDc) {
+  return [
+    "You make a melee attack that involves using your body to deal one of the following effects:",
+    `Damage. You make an attack roll against the creature, and on a hit, you deal ${damageLine}.`,
+    `Grapple. The target must succeed on a Strength or Dexterity saving throw (it chooses which) against DC ${saveDc}, or it has the Grappled condition.`,
+    `Shove. The target must succeed on a Strength or Dexterity saving throw (it chooses which) against DC ${saveDc}, or you either push it 5 feet away or give it the Prone condition.`,
+  ].join("\n");
+}
+
 function computeUnarmedStrikeAction(strMod, dexMod, profBonus, race, monkLevel) {
   const isMonk = monkLevel > 0;
   // "You can use your Dexterity modifier instead of your Strength
@@ -7820,6 +7834,9 @@ function computeUnarmedStrikeAction(strMod, dexMod, profBonus, race, monkLevel) 
   const natural = findNaturalWeaponFromRace(race);
   const martialArtsDie = isMonk ? martialArtsDieForLevel(monkLevel) : null;
   const abilityLabel = isMonk ? "Strength or Dexterity" : "Strength";
+  // Grapple / Shove save DC: 8 + Strength modifier + Proficiency Bonus. A
+  // Monk's Martial Arts may use Dexterity instead (2024), so the better one.
+  const saveDc = 8 + profBonus + (isMonk ? Math.max(strMod, dexMod) : strMod);
 
   if (natural) {
     // Martial Arts and a natural weapon don't stack into two dice - it's
@@ -7836,7 +7853,10 @@ function computeUnarmedStrikeAction(strMod, dexMod, profBonus, race, monkLevel) 
       hit,
       damage,
       damage_type: natural.damageType,
-      description: `Natural weapon (${natural.traitName})${isMonk ? " + Martial Arts" : ""} - ${die} ${natural.damageType.toLowerCase()} damage instead of the normal flat Bludgeoning damage, plus your ${abilityLabel} modifier.`,
+      description: unarmedStrikeDescription(
+        `${damage} ${natural.damageType} damage (${natural.traitName}${isMonk ? " and Martial Arts" : ""}: ${die} + your ${abilityLabel} modifier)`,
+        saveDc
+      ),
     };
   }
   if (isMonk) {
@@ -7848,7 +7868,10 @@ function computeUnarmedStrikeAction(strMod, dexMod, profBonus, race, monkLevel) 
       hit,
       damage,
       damage_type: "Bludgeoning",
-      description: `Martial Arts - ${martialArtsDie} Bludgeoning damage plus your ${abilityLabel} modifier (whichever is higher); everyone is proficient with unarmed strikes.`,
+      description: unarmedStrikeDescription(
+        `${damage} Bludgeoning damage (Martial Arts: ${martialArtsDie} + your ${abilityLabel} modifier, whichever is higher)`,
+        saveDc
+      ),
     };
   }
   return {
@@ -7858,7 +7881,7 @@ function computeUnarmedStrikeAction(strMod, dexMod, profBonus, race, monkLevel) 
     hit,
     damage: String(Math.max(0, 1 + abilityMod)),
     damage_type: "Bludgeoning",
-    description: "1 + Strength modifier Bludgeoning damage - everyone is proficient with unarmed strikes.",
+    description: unarmedStrikeDescription(`${Math.max(0, 1 + abilityMod)} Bludgeoning damage (1 + your Strength modifier)`, saveDc),
   };
 }
 
@@ -10332,7 +10355,20 @@ class ActionsTracker extends MarkdownRenderChild {
     // every render (see resyncInventoryEffects), so removing one here was
     // only ever a dead end that got silently undone on the next render.
     const desc = String(item.description || "").trim();
-    if (desc) {
+    if (desc && item.source === "unarmed") {
+      // One option per line, its name in italics (see unarmedStrikeDescription).
+      const box = card.createEl("div", { cls: "feature-description unarmed-options" });
+      for (const line of desc.split("\n")) {
+        const lineEl = box.createEl("div");
+        const label = UNARMED_OPTION_LABELS.find((l) => line.startsWith(l + " "));
+        if (label) {
+          lineEl.createEl("em", { text: label });
+          lineEl.appendText(line.slice(label.length));
+        } else {
+          lineEl.setText(line);
+        }
+      }
+    } else if (desc) {
       card.createEl("div", { cls: "feature-description", text: desc });
     }
     await this.renderUsesWidget(card, item);

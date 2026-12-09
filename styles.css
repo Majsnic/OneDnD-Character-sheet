@@ -4471,3 +4471,8 @@
 .dnd-sheet.dnd-sheet .callout[data-callout="stat"] .stat-score {
   margin-bottom: 2px;
 }
+
+/* Unarmed Strike card: one option per line (v1.12.0). */
+.dnd-sheet .unarmed-options > div + div {
+  margin-top: 3px;
+}
