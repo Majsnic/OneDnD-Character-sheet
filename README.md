@@ -22,6 +22,7 @@ A full walkthrough — installing the plugin (and its one required dependency), 
 - D&D Beyond character importer (Settings tab).
 - PDF export, built around the official 2014-style character sheet PDF layout.
 - Level-up flow wired to Ability Score Improvement / Feat choices.
+- **New in 1.12.0 — Show any feature on the Actions tab:** Edit Features has a *Show on Actions tab* choice (Action / Bonus Action / Reaction / Other), so homebrew resources get a row with their Uses next to Channel Divinity. Plus a D&D Beyond-style Unarmed Strike card and a two-row Actions table on phones.
 - **New in 1.11.7 — Refresh from D&D Beyond:** the Overview card's ☰ menu (Update Character Sheet, Level Up, Export) has a *Refresh from D&D Beyond* entry that shows every change since the last import and applies only what you tick.
 - **New in 1.11.6 — Class resource counters:** Rage, Channel Divinity, Wild Shape, Focus Points, Sorcery Points, Indomitable, Arcane Recovery and Natural Recovery have Uses boxes that follow your class level, and Rage, Channel Divinity, Wild Shape and Second Wind give back one use on a Short Rest.
 - **New in 1.10.2 — Spells in Atlas VTT:** each spell is one line in the Spells tab's own order (Time · Range · Hit/DC · Effect), and upcastable spells also show at every higher level you have slots for, with the upcast effect worked out and marked ↑.
