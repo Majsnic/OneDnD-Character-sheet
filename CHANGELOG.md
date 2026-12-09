@@ -8,6 +8,7 @@ All notable changes to One DnD Character Sheet. Newest first.
 ### Fixed
 - Saving **Edit Features** no longer drops data stored on a feature that the window doesn't show.
 - **Edit Features** shows each feature in its own framed box, so it's clear which settings belong to which feature.
+- The ability score boxes show the modifier centred between the ability name and the score.
 - Cleared the Obsidian community page's CSS warnings: no `!important`, `:has()` or multi-column properties left in `styles.css`. The look is unchanged.
 
 ## 1.11.9 – 2026-12-08

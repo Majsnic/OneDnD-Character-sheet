@@ -4443,3 +4443,12 @@
 .edit-feature-box .edit-feature-head {
   margin-top: 0;
 }
+
+/* Ability score boxes (v1.12.0): the modifier sits in the middle, with the
+   same space above (to the STR / DEX… title) and below (to the score). */
+.dnd-sheet.dnd-sheet .callout[data-callout="stat"] .stat-mod {
+  margin: 8px 0;
+}
+.dnd-sheet.dnd-sheet .callout[data-callout="stat"] .stat-score {
+  margin-bottom: 2px;
+}

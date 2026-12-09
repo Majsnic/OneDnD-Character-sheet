@@ -12916,8 +12916,10 @@ class StatTracker extends MarkdownRenderChild {
     const fm = overrideFm || (cache && cache.frontmatter) || {};
     const mod = fm[`${this.abilityKey}_mod`] ?? "+0";
     const score = fm[`${this.abilityKey}_score`] ?? 10;
+    // No <br> between the two (v1.12.0): both spans are block-level, so the
+    // break only added an empty line under the modifier and pushed it up
+    // against the title. styles.css spaces the modifier evenly instead.
     el.createEl("span", { cls: "stat-mod", text: mod });
-    el.createEl("br");
     el.createEl("span", { cls: "stat-score", text: `(${score})` });
   }
 }
