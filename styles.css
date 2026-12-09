@@ -4435,3 +4435,11 @@
 .homebrew-mechanic-add {
   margin-top: 8px;
 }
+
+/* Edit Features window: one framed box per feature (v1.12.0). */
+.edit-feature-box .edit-feature-head .feature-name-input {
+  font-weight: 600;
+}
+.edit-feature-box .edit-feature-head {
+  margin-top: 0;
+}

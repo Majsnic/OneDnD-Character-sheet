@@ -9897,17 +9897,20 @@ class FeaturesTracker extends MarkdownRenderChild {
     modal.createEl("h3", { text: "Edit Features" });
 
     const rows = items.map((item) => {
-      const row = modal.createEl("div", { cls: "action-modal-row" });
+      // One framed box per feature (v1.12.0), so it's clear where one
+      // feature's settings end and the next one's begin.
+      const box = modal.createEl("div", { cls: "homebrew-feature-box edit-feature-box" });
+      const row = box.createEl("div", { cls: "action-modal-row edit-feature-head" });
       const nameInput = row.createEl("input", { type: "text", cls: "feature-name-input" });
       nameInput.value = item.name;
       const delBtn = row.createEl("button", { text: "\u2715" });
 
-      const descBlock = modal.createEl("div", { cls: "feature-desc-block" });
+      const descBlock = box.createEl("div", { cls: "feature-desc-block" });
       descBlock.createEl("span", { cls: "action-modal-label", text: "Description" });
       const descInput = descBlock.createEl("textarea", { cls: "feature-desc-textarea" });
       descInput.value = item.description || "";
 
-      const statsRow = modal.createEl("div", { cls: "action-modal-row" });
+      const statsRow = box.createEl("div", { cls: "action-modal-row" });
       statsRow.createEl("span", { cls: "action-modal-label", text: "Max Uses" });
       const usesPicker = buildUsesFormulaPicker(statsRow, item);
       const maxInput = usesPicker.numberInput;
@@ -9919,13 +9922,13 @@ class FeaturesTracker extends MarkdownRenderChild {
         if (r === item.rest) opt.selected = true;
       }
 
-      const poolRow = modal.createEl("div", { cls: "action-modal-row" });
+      const poolRow = box.createEl("div", { cls: "action-modal-row" });
       const poolLabel = poolRow.createEl("label", { cls: "checklist-item" });
       const poolCb = poolLabel.createEl("input", { type: "checkbox" });
       poolCb.checked = !!item.pool;
       poolLabel.appendText(" Spendable pool (e.g. a healing pool like Lay on Hands) instead of individual charge boxes");
 
-      const categoryRow = modal.createEl("div", { cls: "action-modal-row" });
+      const categoryRow = box.createEl("div", { cls: "action-modal-row" });
       categoryRow.createEl("span", { cls: "action-modal-label", text: "Category" });
       const categorySelect = categoryRow.createEl("select");
       const existingCategory = item.category || guessFeatureCategory(item.name);
@@ -9940,7 +9943,7 @@ class FeaturesTracker extends MarkdownRenderChild {
       // homebrew ones included - on the Actions tab with its checkboxes,
       // like Channel Divinity. Automatic = the plugin's own rule (built-in
       // features such as Rage or Second Wind), Don't show = hide even those.
-      const actionRow = modal.createEl("div", { cls: "action-modal-row" });
+      const actionRow = box.createEl("div", { cls: "action-modal-row" });
       actionRow.createEl("span", { cls: "action-modal-label", text: "Show on Actions tab" });
       const actionSelect = actionRow.createEl("select");
       const autoDef = findFeatureActionDef(item.name);
