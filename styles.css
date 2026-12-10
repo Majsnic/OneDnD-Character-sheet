@@ -4476,3 +4476,12 @@
 .dnd-sheet .unarmed-options > div + div {
   margin-top: 3px;
 }
+
+/* Atlas VTT character card (our "One DnD Character (Compact)" template only):
+   feature / trait / action names that start a paragraph in bold italics get
+   the accent colour, like the spell names (links) already have, so they
+   stand out in long text. Atlas puts the template on the card as
+   data-template; other statblocks are left alone. */
+.atlas-sb-sheet:is([data-template^="onednd"], [data-template^="one-dnd"]) .atlas-sb-trait--run-in .atlas-sb-trait-name {
+  color: var(--text-accent);
+}
