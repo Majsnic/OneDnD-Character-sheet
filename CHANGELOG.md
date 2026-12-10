@@ -2,7 +2,7 @@
 
 All notable changes to One DnD Character Sheet. Newest first.
 
-## Unreleased
+## 1.12.1 – 2026-12-10
 ### Changed
 - **Atlas VTT card: spells show only their short line** (casting time · range · hit / DC · effect), like the sheet's Spells tab, instead of the whole spell note. The full text can be turned back on in Settings → Atlas VTT → **Spell descriptions on the Atlas card**, for players who see the card through Atlas Online.
 - **Atlas VTT card: feature names are coloured.** The bold-italic names of features, traits and actions use the accent colour (like spell names), so they don't get lost in long text. Only our character cards change; other Atlas statblocks look the same.
