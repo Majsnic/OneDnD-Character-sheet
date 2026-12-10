@@ -1416,6 +1416,10 @@ const DEFAULT_SETTINGS = {
   // plugin is installed, keep an Atlas statblock companion file for every
   // character up to date. Has no effect without Atlas installed.
   atlasSync: true,
+  // Put each spell's full description under its line on the Atlas card
+  // (v1.11.4 behaviour). Off by default (v1.12.1): the card shows only the
+  // short line, like the sheet's Spells tab.
+  atlasSpellText: false,
   // When set, Classes/Subclasses/Races/Ancestries/Features/Backgrounds
   // (see HOMEBREW_LIST_KEYS/writeHomebrewBookFiles/readHomebrewBookFiles
   // above) are no longer stored inline in this data.json - instead each
@@ -21770,6 +21774,19 @@ class Dnd2024SettingTab extends PluginSettingTab {
         .setDesc("Characters also sync on their own whenever their sheet changes and when Obsidian starts.")
         .addButton((b) => b.setButtonText("Sync now").onClick(() => atlasSync.syncAll(true)));
     }
+    new Setting(containerEl)
+      .setName("Spell descriptions on the Atlas card")
+      .setDesc(
+        "Off: each spell shows one short line (casting time, range, hit / DC, effect), like the sheet's Spells tab. " +
+          "On: the spell's full text is added under the line, for players who see the card through Atlas Online and can't open your spell notes."
+      )
+      .addToggle((t) =>
+        t.setValue(this.plugin.settings.atlasSpellText === true).onChange(async (v) => {
+          this.plugin.settings.atlasSpellText = v;
+          await this.plugin.saveSettings();
+          if (atlasSync && atlasSync.isEnabled()) atlasSync.syncAll(true);
+        })
+      );
 
     containerEl.createEl("h3", { text: "Extra sections" });
     containerEl.createEl("p", {
@@ -23066,7 +23083,10 @@ function atlasSpellDescription(text) {
     if (fence) continue;
     if (/^\s*>/.test(line)) continue; // callouts / quotes
     if (/^\s*-\s*\*\*[^*]+\*\*\s*:?/.test(line)) continue; // "- **Range:** 60 ft."
-    if (/^\s*_[^_*]*(cantrip|level\s*\d|\d+(st|nd|rd|th)[- ]level)[^_*]*_\s*$/i.test(line)) continue; // "_Evocation Cantrip_"
+    // "**Casting Time:** Action" without a dash (other compendiums' notes).
+    if (/^\s*\*\*\s*(casting\s*time|range(\s*\/\s*area)?|components?|duration|attack\s*\/\s*save|damage\s*\/\s*effect|school|level|classes)\s*:?\s*\*\*/i.test(line)) continue;
+    // "_Evocation Cantrip_", "*Evocation Cantrip (Bard, Cleric, ...)*", "*Level 1 Abjuration (Wizard)*".
+    if (/^\s*[_*]{1,2}[^_*]*(cantrip|level\s*\d|\d+(st|nd|rd|th)[- ]level)[^_*]*[_*]{1,2}\s*$/i.test(line)) continue;
     if (/^\s*#\w+(\s+#\w+)*\s*$/.test(line)) continue; // "#Spell"
     if (/^\s*#{1,6}\s/.test(line) && !out.length) continue; // a title heading at the top
     out.push(line);
@@ -23793,7 +23813,10 @@ class AtlasCharacterSync {
       // Spent hit dice exist only in Atlas (the sheet doesn't track them) -
       // keep whatever Atlas has instead of resetting them on every sync.
       const prevFm = existing instanceof TFile ? ((this.app.metadataCache.getFileCache(existing) || {}).frontmatter || {}) : {};
-      const content = buildAtlasCharacterNote(this.app, mainFile, prevFm, await readAtlasSpellTexts(this.app, mainFile));
+      // Always read the spell notes (that also learns the level of spells from
+      // other compendiums), but only pass their text on when it's wanted.
+      const spellTexts = await readAtlasSpellTexts(this.app, mainFile);
+      const content = buildAtlasCharacterNote(this.app, mainFile, prevFm, this.plugin.settings.atlasSpellText === true ? spellTexts : new Map());
       if (existing instanceof TFile) {
         if ((await this.app.vault.read(existing)) === content) {
           this.lastWritten.set(path, content);
