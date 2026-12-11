@@ -8,7 +8,7 @@ All notable changes to One DnD Character Sheet. Newest first.
   - **Spells** in the same format as the plugin's spell notes (level, school, casting time, range, components, duration, attack/save, damage, upcast, full text), filed in the subfolder for their level. A 2024 summon spell's creature (Summon Dragon, Animate Objects...) is kept inside the spell note as a `statblock` block.
   - **Items** with the item schema filled in (damage, properties, mastery, range, armor class, attunement, magic bonus, AC bonus, other bonuses, cost, weight), so Equip computes them right away. Filed by rarity.
   - **Creatures** (familiars, companions, wild shapes) as statblock notes, and added to the sheet's Creatures tab.
-  - Notes go into the Spell / Item / Monster library folders from Settings, or a "D&D Beyond" folder when those aren't set. Notes are tagged `DnD-Beyond` (homebrew ones also `Homebrew`) with their book as `source`.
+  - Notes go into the Spell / Item / Monster library folders from Settings. When one isn't set, into the folder that already holds most of your spell / item / creature notes (spells into its level subfolders, items into rarity subfolders); a "D&D Beyond" folder only when the vault has none yet. The dialog shows where each group goes. Notes are tagged `DnD-Beyond` (homebrew ones also `Homebrew`) with their book as `source`.
 - **Refresh from D&D Beyond** offers the same notes ("New notes in your vault" group) and links them: new spells, new items, items already on the sheet without a note, and creatures.
 - **Portrait: "From vault..."** next to Browse picks an image already in the vault (works on phones too).
 ### Fixed

@@ -12369,22 +12369,60 @@ async function ddbCreateNote(app, folder, baseName, content) {
   return app.vault.create(path, content);
 }
 
-// Where new notes go: the library folders from Settings, or a "D&D Beyond"
-// folder when one isn't set.
-function ddbNoteFolders(settings) {
+// Where new notes go: the library folders from Settings; when one isn't
+// set, the folder that already holds most of that kind of note (a vault
+// with "03. Kniha kouzel/2nd Level Spells/..." gets "03. Kniha kouzel");
+// a "D&D Beyond" folder only when the vault has none yet.
+function ddbNoteFolders(settings, app) {
   const s = settings || {};
   const clean = (p) => String(p || "").replace(/^\/+|\/+$/g, "").trim();
-  return {
-    spell: clean(s.spellLibraryFolder) || "D&D Beyond/Spells",
-    item: clean(s.itemLibraryFolder) || "D&D Beyond/Items",
-    creature: clean(s.monsterLibraryFolder) || "D&D Beyond/Creatures",
+  const guess = (kind) => {
+    if (!app) return "";
+    try {
+      const notes = kind === "spell" ? getAllSpellNotes(app) : kind === "item" ? getAllItemNotes(app) : getAllMonsterNotes(app);
+      return guessLibraryFolder(notes.map((p) => p.file.path), kind);
+    } catch (e) {
+      return "";
+    }
   };
+  return {
+    spell: clean(s.spellLibraryFolder) || guess("spell") || "D&D Beyond/Spells",
+    item: clean(s.itemLibraryFolder) || guess("item") || "D&D Beyond/Items",
+    creature: clean(s.monsterLibraryFolder) || guess("creature") || "D&D Beyond/Creatures",
+  };
+}
+// The library root most of these notes sit under. Subfolders the plugin
+// files into itself are stepped over: spell levels ("2nd Level Spells",
+// "Cantrips", "Triky"), item rarities and their "Weapons" / "Armor" /
+// "Adventuring Gear" folders. The character sheet's own data folder never
+// counts.
+const LIBRARY_SUBFOLDER_RE = {
+  spell: /^(cantrips?|triky.*|.*\bcantrips?\b.*|\d+(st|nd|rd|th)\b.*|level \d+.*|.*\blevel\b.*spells?)$/i,
+  item: /^(common|uncommon|rare|very rare|legendary|artifact|varies|weapons?|armou?r|shields?|adventuring gear|gear|potions?|scrolls?|rings?|wands?|rods?|staffs?|wondrous items?|ammunition|tools?)$/i,
+  creature: /^$/,
+};
+function guessLibraryFolder(paths, kind) {
+  const counts = new Map();
+  const skip = LIBRARY_SUBFOLDER_RE[kind] || /^$/;
+  for (const path of paths || []) {
+    const parts = String(path).split("/");
+    parts.pop();
+    while (parts.length && skip.test(parts[parts.length - 1])) parts.pop();
+    if (!parts.length) continue;
+    const folder = parts.join("/");
+    if (/(^|\/)Character Sheet Data(\/|$)/i.test(folder)) continue;
+    counts.set(folder, (counts.get(folder) || 0) + 1);
+  }
+  let best = "";
+  let n = 0;
+  for (const [f, c] of counts) if (c > n) [best, n] = [f, c];
+  return best;
 }
 
 // Writes a note for each entry; returns { created: [{ entry, file }],
 // failed: [{ entry, error }] } and adds the new notes to the index.
 async function createDdbNotes(app, settings, entries, index, cfg) {
-  const folders = ddbNoteFolders(settings);
+  const folders = ddbNoteFolders(settings, app);
   const created = [];
   const failed = [];
   for (const e of entries) {
@@ -21700,7 +21738,7 @@ async function buildDdbRefreshChanges(app, mainFile, snap) {
 
   // ---- New notes for what the vault doesn't have ----
   const missing = snap.missingNotes || { spells: [], items: [], creatures: [] };
-  const folders = ddbNoteFolders(ddbPluginSettings(app));
+  const folders = ddbNoteFolders(ddbPluginSettings(app), app);
   const notesG = group("New notes in your vault");
   for (const e of missing.spells) add(notesG, `Spell note: ${e.name} → ${folders.spell}`, true, { kind: "noteCreate", entry: e });
   for (const e of missing.items) add(notesG, `${e.magic ? "Magic item" : "Item"} note: ${e.name} → ${folders.item}`, true, { kind: "noteCreate", entry: e });
@@ -28743,7 +28781,7 @@ tags:
     const missingNotes = findDdbMissingNotes(noteIndex, char);
     let notesReport = null;
     if (!(opts && opts.snapshotOnly) && missingNotes.spells.length + missingNotes.items.length + missingNotes.creatures.length) {
-      const pickedNotes = await askDdbMissingNotes(this.app, missingNotes, ddbNoteFolders(this.settings));
+      const pickedNotes = await askDdbMissingNotes(this.app, missingNotes, ddbNoteFolders(this.settings, this.app));
       if (pickedNotes === null) {
         new Notice("D&D Beyond import cancelled.");
         return;
