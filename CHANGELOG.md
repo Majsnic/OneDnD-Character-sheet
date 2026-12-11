@@ -2,6 +2,20 @@
 
 All notable changes to One DnD Character Sheet. Newest first.
 
+## Unreleased
+### Added
+- **Import from D&D Beyond writes notes for what your vault doesn't have.** Spells, items and companion creatures with no note in the vault are listed before the import (one checkbox per group: spells, magic items, weapons/armor/gear, creatures), and a note is written for each, filled in from D&D Beyond, then linked on the sheet:
+  - **Spells** in the same format as the plugin's spell notes (level, school, casting time, range, components, duration, attack/save, damage, upcast, full text), filed in the subfolder for their level. A 2024 summon spell's creature (Summon Dragon, Animate Objects...) is kept inside the spell note as a `statblock` block.
+  - **Items** with the item schema filled in (damage, properties, mastery, range, armor class, attunement, magic bonus, AC bonus, other bonuses, cost, weight), so Equip computes them right away. Filed by rarity.
+  - **Creatures** (familiars, companions, wild shapes) as statblock notes, and added to the sheet's Creatures tab.
+  - Notes go into the Spell / Item / Monster library folders from Settings, or a "D&D Beyond" folder when those aren't set. Notes are tagged `DnD-Beyond` (homebrew ones also `Homebrew`) with their book as `source`.
+- **Refresh from D&D Beyond** offers the same notes ("New notes in your vault" group) and links them: new spells, new items, items already on the sheet without a note, and creatures.
+- **Portrait: "From vault..."** next to Browse picks an image already in the vault (works on phones too).
+### Fixed
+- **Picking a portrait from inside the vault no longer makes a copy of it** in the attachments folder. Newer Obsidian versions stopped telling plugins where a picked file is on disk, so every pick was copied; the plugin now asks Electron for the location the new way, and also recognises the same picture (same name and content) anywhere in the vault.
+- Import matches spell and item notes loosely (case, spaces and punctuation ignored, "Leather" → "Leather Armor"), so "Enlarge/Reduce" finds your "Enlarge-Reduce" note instead of being reported as missing.
+- D&D Beyond "custom items" (typed in on the character) are imported as inventory rows.
+
 ## 1.12.1 – 2026-12-10
 ### Changed
 - **Atlas VTT card: spells show only their short line** (casting time · range · hit / DC · effect), like the sheet's Spells tab, instead of the whole spell note. The full text can be turned back on in Settings → Atlas VTT → **Spell descriptions on the Atlas card**, for players who see the card through Atlas Online.

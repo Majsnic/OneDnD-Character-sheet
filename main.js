@@ -1,4 +1,4 @@
-const { Plugin, MarkdownRenderChild, getAllTags, Notice, Modal, Setting, PluginSettingTab, TFile, TFolder, MarkdownRenderer, requestUrl, Platform, stringifyYaml, Menu, setIcon } = require("obsidian");
+const { Plugin, MarkdownRenderChild, getAllTags, Notice, Modal, FuzzySuggestModal, Setting, PluginSettingTab, TFile, TFolder, MarkdownRenderer, requestUrl, Platform, stringifyYaml, Menu, setIcon } = require("obsidian");
 
 // Short mechanical reminders, standard 5e 2024 rules - same summaries as
 // the previous dataviewjs version. zeroSpeed marks conditions that
@@ -7418,11 +7418,58 @@ function isTemplateNote(app, file) {
 // anything. A file picked from outside the vault (or on mobile, where no
 // `.path`/basePath exists at all) still gets copied in exactly as before -
 // this only skips the copy when it's genuinely redundant.
+// Where on disk a picked File is. Electron used to put it on File.path;
+// newer Electron (and so newer Obsidian) removed that, and the same path
+// now comes from webUtils.getPathForFile(). Without it every picture
+// picked from inside the vault was copied into the attachments folder.
+function pickedFileDiskPath(file) {
+  if (!file) return "";
+  if (typeof file.path === "string" && file.path) return file.path;
+  try {
+    const electron = typeof require === "function" ? require("electron") : null;
+    const wu = electron && electron.webUtils;
+    if (wu && typeof wu.getPathForFile === "function") return wu.getPathForFile(file) || "";
+  } catch (e) {
+    // Not on desktop.
+  }
+  return "";
+}
+
+const VAULT_IMAGE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "avif"]);
+function vaultImageFiles(app) {
+  return app.vault.getFiles().filter((f) => VAULT_IMAGE_EXTENSIONS.has(String(f.extension || "").toLowerCase()));
+}
+
+// "From vault..." next to a portrait's Browse button: pick an image that's
+// already in the vault (also on phones, where the system file picker can't
+// see the vault). onPick gets { vaultPath, name }, which
+// resolvePortraitFile uses as it is - nothing is copied.
+class VaultImagePickerModal extends FuzzySuggestModal {
+  constructor(app, onPick) {
+    super(app);
+    this.onPick = onPick;
+    this.setPlaceholder("Type to find an image in your vault...");
+  }
+  getItems() {
+    return vaultImageFiles(this.app);
+  }
+  getItemText(f) {
+    return f.path;
+  }
+  onChooseItem(f) {
+    this.onPick({ vaultPath: f.path, name: f.name });
+  }
+}
+
 async function resolvePortraitFile(app, selectedFile, referenceFilePath) {
+  // Picked with "From vault...": already a vault file.
+  if (selectedFile && selectedFile.vaultPath && app.vault.getAbstractFileByPath(selectedFile.vaultPath)) {
+    return { path: selectedFile.vaultPath, copied: false };
+  }
   try {
     const adapter = app.vault.adapter;
     const basePath = adapter && typeof adapter.getBasePath === "function" ? adapter.getBasePath() : adapter && adapter.basePath;
-    const absPath = selectedFile && selectedFile.path;
+    const absPath = pickedFileDiskPath(selectedFile);
     if (basePath && absPath) {
       // Normalize slashes and strip a trailing separator so the prefix
       // check below works the same on Windows (backslashes) and
@@ -7476,6 +7523,19 @@ async function resolvePortraitFile(app, selectedFile, referenceFilePath) {
     }
   } catch (e) {
     // Best-effort dedup check only - never blocks the actual portrait pick.
+  }
+
+  // Last check, for when the picker didn't say where the file is (phones):
+  // an image anywhere in the vault with the same name and the same bytes is
+  // the one that was picked.
+  try {
+    const want = String(selectedFile.name || "").toLowerCase();
+    for (const f of vaultImageFiles(app)) {
+      if (f.name.toLowerCase() !== want || !f.stat || f.stat.size !== arrayBuffer.byteLength) continue;
+      if (arrayBuffersEqual(await app.vault.adapter.readBinary(f.path), arrayBuffer)) return { path: f.path, copied: false };
+    }
+  } catch (e) {
+    // Best effort.
   }
 
   const newImageFile = await app.vault.createBinary(targetPath, arrayBuffer);
@@ -11643,6 +11703,780 @@ function ddbStripHtml(html) {
     .trim();
 }
 
+// ---- D&D Beyond: notes for spells / items / creatures the vault lacks ----
+// On import (and Refresh from D&D Beyond) every spell, item and companion
+// creature that has no note in the vault yet can get one, written in the
+// same format as the plugin's own notes (spell notes like the Homebrew Spell
+// wizard's, item notes per docs/item-schema.md, creature notes with a
+// Fantasy Statblocks "statblock" block), so the sheet links and computes
+// them like any other note. A 2024 summon spell's stat block (Summon Dragon,
+// Animate Objects...) is kept inside the spell note as a statblock block.
+
+// Lookup tables from D&D Beyond's /api/config/json (read 2026-12-11).
+// fetchDdbConfig() below fills in the long lists (sources, every language,
+// every damage adjustment) when D&D Beyond can be reached.
+const DDB_SIZES = { 2: "Tiny", 3: "Small", 4: "Medium", 5: "Large", 6: "Huge", 7: "Gargantuan", 10: "Medium or Small" };
+const DDB_MONSTER_TYPES = { 1: "Aberration", 2: "Beast", 3: "Celestial", 4: "Construct", 6: "Dragon", 7: "Elemental", 8: "Fey", 9: "Fiend", 10: "Giant", 11: "Humanoid", 13: "Monstrosity", 14: "Ooze", 15: "Plant", 16: "Undead" };
+const DDB_MONSTER_SKILLS = { 2: "Athletics", 3: "Acrobatics", 4: "Sleight of Hand", 5: "Stealth", 6: "Arcana", 7: "History", 8: "Investigation", 9: "Nature", 10: "Religion", 11: "Animal Handling", 12: "Insight", 13: "Medicine", 14: "Perception", 15: "Survival", 16: "Deception", 17: "Intimidation", 18: "Performance", 19: "Persuasion" };
+const DDB_SENSES = { 1: "Blindsight", 2: "Darkvision", 3: "Tremorsense", 4: "Truesight" };
+const DDB_MOVEMENTS = { 1: "", 2: "burrow", 3: "climb", 4: "fly", 5: "swim" };
+const DDB_ABILITY_SHORT = ["STR", "DEX", "CON", "INT", "WIS", "CHA"];
+const DDB_ABILITY_LONG = ["strength", "dexterity", "constitution", "intelligence", "wisdom", "charisma"];
+const DDB_CONDITIONS = { 1: "Blinded", 2: "Charmed", 3: "Deafened", 4: "Exhaustion", 5: "Frightened", 6: "Grappled", 7: "Incapacitated", 8: "Invisible", 9: "Paralyzed", 10: "Petrified", 11: "Poisoned", 12: "Prone", 13: "Restrained", 14: "Stunned", 15: "Unconscious" };
+const DDB_ACTIVATION = { 1: "Action", 2: "No Action", 3: "Bonus Action", 4: "Reaction", 6: "Minute", 7: "Hour", 8: "Special" };
+const DDB_MONSTER_ALIGNMENTS = { ...DDB_ALIGNMENTS, 5: "Neutral", 10: "Unaligned", 11: "Any Alignment" };
+const DDB_LANGUAGES = { 1: "Common", 2: "Dwarvish", 3: "Elvish", 4: "Giant", 5: "Gnomish", 6: "Goblin", 7: "Halfling", 8: "Orc", 9: "Abyssal", 10: "Celestial", 11: "Draconic", 12: "Deep Speech", 13: "Infernal", 14: "Primordial", 15: "Sylvan", 16: "Undercommon", 18: "Telepathy", 19: "Aquan", 20: "Auran", 21: "Ignan", 22: "Terran", 23: "Druidic", 46: "Thieves' Cant" };
+const DDB_SOURCES = { 1: "Basic Rules (2014)", 2: "Player's Handbook (2014)", 145: "Player's Handbook (2024)", 146: "Dungeon Master's Guide (2024)", 147: "Monster Manual (2024)", 148: "D&D Beyond Basic Rules (2024)" };
+const DDB_DAMAGE_TYPES = ["Bludgeoning", "Piercing", "Slashing", "Lightning", "Thunder", "Poison", "Cold", "Radiant", "Fire", "Necrotic", "Acid", "Psychic"];
+const DDB_WEAPON_MASTERIES = new Set(["Cleave", "Graze", "Nick", "Push", "Sap", "Slow", "Topple", "Vex"]);
+function ddbChallengeRating(id) {
+  const n = Number(id);
+  if (!n) return "";
+  if (n <= 4) return ["0", "1/8", "1/4", "1/2"][n - 1];
+  return String(n <= 27 ? n - 4 : n - 5);
+}
+// Damage adjustment id -> { name, type } (type 1 Resistance, 2 Immunity,
+// 3 Vulnerability). The plain damage types follow a fixed pattern; the rest
+// come from the config when it's available.
+function ddbDamageAdjustment(id, cfg) {
+  const n = Number(id);
+  if (cfg && cfg.damageAdjustments && cfg.damageAdjustments.has(n)) return cfg.damageAdjustments.get(n);
+  for (const [start, type] of [[1, 1], [17, 2], [33, 3]]) {
+    if (n >= start && n < start + 12) return { name: DDB_DAMAGE_TYPES[n - start], type };
+  }
+  if (n >= 47 && n <= 49) return { name: "Force", type: n - 46 };
+  return null;
+}
+
+// D&D Beyond's own lookup lists (books, languages, damage adjustments) -
+// fetched once per session, best effort: everything above still works
+// without it, just with fewer book / language names.
+let DDB_CONFIG_PROMISE = null;
+function fetchDdbConfig() {
+  if (!DDB_CONFIG_PROMISE) {
+    DDB_CONFIG_PROMISE = (async () => {
+      try {
+        const resp = await requestUrl({ url: "https://www.dndbeyond.com/api/config/json", method: "GET" });
+        const j = resp && resp.json;
+        if (!j) return null;
+        const map = (list, f) => new Map((list || []).map(f).filter(Boolean));
+        return {
+          sources: map(j.sources, (s) => s && [s.id, ddbDecodeEntities(s.description || s.name || "")]),
+          languages: map(j.languages, (l) => l && [l.id, l.name]),
+          damageAdjustments: map(j.damageAdjustments, (d) => d && [d.id, { name: d.name, type: d.type }]),
+          alignments: map(j.alignments, (a) => a && [a.id, a.name]),
+        };
+      } catch (e) {
+        return null;
+      }
+    })();
+  }
+  return DDB_CONFIG_PROMISE;
+}
+
+const DDB_NAMED_ENTITIES = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ", minus: "−", ndash: "–", mdash: "—", rsquo: "’", lsquo: "‘", rdquo: "”", ldquo: "“", hellip: "…", times: "×", frac12: "½", frac14: "¼", frac34: "¾", deg: "°", bull: "•", shy: "", zwj: "", zwnj: "" };
+const DDB_ENTITY_MARKS = { acute: "́", grave: "̀", circ: "̂", uml: "̈", tilde: "̃", caron: "̌", ring: "̊", cedil: "̧" };
+function ddbDecodeEntities(s) {
+  return String(s == null ? "" : s).replace(/&(#x[0-9a-f]+|#\d+|[a-z][a-z0-9]*);/gi, (m, e) => {
+    if (e[0] === "#") {
+      const cp = e[1] === "x" || e[1] === "X" ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);
+      return isNaN(cp) ? m : String.fromCodePoint(cp);
+    }
+    if (DDB_NAMED_ENTITIES[e] != null) return DDB_NAMED_ENTITIES[e];
+    if (DDB_NAMED_ENTITIES[e.toLowerCase()] != null) return DDB_NAMED_ENTITIES[e.toLowerCase()];
+    const acc = /^([a-z])(acute|grave|circ|uml|tilde|caron|ring|cedil)$/i.exec(e);
+    if (acc) return (acc[1] + DDB_ENTITY_MARKS[acc[2].toLowerCase()]).normalize("NFC");
+    if (/^szlig$/i.test(e)) return "ß";
+    return m;
+  });
+}
+
+// One piece of D&D Beyond HTML as Markdown on a single line: bold / italic
+// kept, links reduced to their text, everything else dropped.
+function ddbInlineMarkdown(html) {
+  // Colour / font wrappers and links carry nothing for a note.
+  let s = String(html || "").replace(/<\/?(?:span|font|a|u|sup|sub|small|big)(?:\s[^>]*)?>/gi, "");
+  // Whitespace (incl. &nbsp;) just inside a bold / italic tag moves outside
+  // it - "**Hit: **" wouldn't render as bold.
+  for (let i = 0; i < 3; i++) {
+    s = s.replace(/((?:\s|&nbsp;)+)(<\/(?:strong|b|em|i)>)/gi, "$2$1").replace(/(<(?:strong|b|em|i)(?:\s[^>]*)?>)((?:\s|&nbsp;)+)/gi, "$2$1");
+  }
+  s = s.replace(/<(strong|b|em|i)(?:\s[^>]*)?>\s*<\/\1>/gi, "");
+  s = s.replace(/<(?:strong|b)(?:\s[^>]*)?>/gi, "**").replace(/<\/(?:strong|b)>/gi, "**");
+  s = s.replace(/<(?:em|i)(?:\s[^>]*)?>/gi, "_").replace(/<\/(?:em|i)>/gi, "_");
+  s = s.replace(/<br\s*\/?>/gi, " ").replace(/<[^>]+>/g, "");
+  s = ddbDecodeEntities(s).replace(/ /g, " ").replace(/[ \t]+/g, " ");
+  // "**Name.**_" style leftovers from <strong><em>..</em></strong> pairs
+  // render fine; only empty marker pairs are dropped.
+  return s.replace(/\*\*\*\*|__/g, "").trim();
+}
+
+function ddbTableToMarkdown(tableHtml) {
+  const rows = [];
+  for (const tr of String(tableHtml).match(/<tr[\s\S]*?<\/tr>/gi) || []) {
+    const cells = (tr.match(/<t[hd][^>]*>[\s\S]*?<\/t[hd]>/gi) || []).map((c) =>
+      ddbInlineMarkdown(c.replace(/^<t[hd][^>]*>|<\/t[hd]>$/gi, "").replace(/<\/?p[^>]*>/gi, " ")).replace(/\|/g, "\\|")
+    );
+    if (cells.length) rows.push(cells);
+  }
+  if (!rows.length) return "";
+  const cols = Math.max(...rows.map((r) => r.length));
+  const line = (r) => `| ${Array.from({ length: cols }, (_, i) => r[i] || "").join(" | ")} |`;
+  return `\n\n${[line(rows[0]), line(Array(cols).fill("---")), ...rows.slice(1).map(line)].join("\n")}\n\n`;
+}
+
+// D&D Beyond description HTML -> Markdown paragraphs (lists and tables
+// kept), for the body of a spell / item / creature note.
+function ddbHtmlToMarkdown(html) {
+  let s = String(html || "").replace(/\r/g, "");
+  s = s.replace(/<(script|style)[\s\S]*?<\/\1>/gi, "");
+  s = s.replace(/<table[\s\S]*?<\/table>/gi, (t) => ddbTableToMarkdown(t));
+  // Block structure first, so each block's inside can be made inline.
+  s = s.replace(/<h[1-6][^>]*>([\s\S]*?)<\/h[1-6]>/gi, (m, x) => `\n\n**${ddbInlineMarkdown(x)}**\n\n`);
+  s = s.replace(/<li[^>]*>([\s\S]*?)<\/li>/gi, (m, x) => `\n- ${ddbInlineMarkdown(x.replace(/<\/?p[^>]*>/gi, " "))}`);
+  s = s.replace(/<\/?(ul|ol)[^>]*>/gi, "\n\n");
+  s = s.replace(/<p[^>]*>([\s\S]*?)<\/p>/gi, (m, x) => `\n\n${x.split(/<br\s*\/?>/i).map(ddbInlineMarkdown).join("\n")}\n\n`);
+  s = s.replace(/<hr[^>]*>/gi, "\n\n").replace(/<\/?div[^>]*>/gi, "\n\n");
+  // Anything left (bare text, stray inline tags) line by line.
+  s = s
+    .split("\n")
+    .map((l) => (/^\| /.test(l) ? l : l.startsWith("- ") ? l : /<[^>]+>|&[a-z#0-9]+;/i.test(l) ? ddbInlineMarkdown(l) : l.replace(/ /g, " ").trim()))
+    .join("\n");
+  return s.replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+}
+
+// The HTML of every <div class="stat-block"> in a description (nested divs
+// counted), and the description without them.
+function ddbSplitStatBlocks(html) {
+  const blocks = [];
+  let rest = String(html || "");
+  for (;;) {
+    const start = rest.search(/<div[^>]*class="[^"]*\bstat-block\b[^"]*"[^>]*>/i);
+    if (start < 0) break;
+    const re = /<\/?div\b[^>]*>/gi;
+    re.lastIndex = start;
+    let depth = 0;
+    let end = -1;
+    let m;
+    while ((m = re.exec(rest))) {
+      depth += m[0][1] === "/" ? -1 : 1;
+      if (depth === 0) {
+        end = re.lastIndex;
+        break;
+      }
+    }
+    if (end < 0) end = rest.length;
+    blocks.push(rest.slice(start, end));
+    rest = rest.slice(0, start) + rest.slice(end);
+  }
+  return { blocks, rest };
+}
+
+function ddbYaml(s) {
+  return JSON.stringify(String(s == null ? "" : s));
+}
+
+// "Fey, Neutral" style entries in a description: "<p><strong><em>Name.</em>
+// </strong> text</p>" -> { name, desc }. Paragraphs without a bold-italic
+// name are added to the entry before them.
+function ddbNamedEntries(html) {
+  const out = [];
+  for (const p of String(html || "").match(/<p[^>]*>[\s\S]*?<\/p>/gi) || []) {
+    const inner = p.replace(/^<p[^>]*>|<\/p>$/gi, "").replace(/<\/?(?:span|font|a)(?:\s[^>]*)?>/gi, "");
+    const inline = (h) => h.split(/<br\s*\/?>/i).map(ddbInlineMarkdown).filter(Boolean).join("\n");
+    // The name is the first bold run (possibly inside italics):
+    // "<strong><em>Rend.</em></strong> ..." or "<em><strong>Vine Lash.
+    // </strong> Melee Attack Roll:</em> ..." - the italics stay on the rest.
+    const m = /^\s*((?:<(?:em|i)(?:\s[^>]*)?>\s*)*)<(strong|b)(?:\s[^>]*)?>([\s\S]*?)<\/\2>/i.exec(inner);
+    const nameText = m ? ddbInlineMarkdown(m[3]).replace(/[*_]/g, "").trim() : "";
+    if (m && nameText && /\.$/.test(nameText) && nameText.length <= 80) {
+      out.push({ name: nameText.replace(/\.$/, "").trim(), desc: inline(m[1] + inner.slice(m[0].length)) });
+    } else {
+      const text = inline(inner);
+      if (!text) continue;
+      if (out.length) out[out.length - 1].desc += `\n${text}`;
+      else out.push({ name: "", desc: text });
+    }
+  }
+  return out;
+}
+
+const DDB_STATBLOCK_SECTIONS = { traits: "traits", actions: "actions", "bonus actions": "bonus_actions", reactions: "reactions", "legendary actions": "legendary_actions", "mythic actions": "mythic_actions" };
+const DDB_CONDITION_NAMES = new Set(Object.values(DDB_CONDITIONS).map((c) => c.toLowerCase()));
+
+// A 2024 stat block from a spell's description (the creature a summon spell
+// calls) -> the YAML of a Fantasy Statblocks "statblock" code block.
+function ddbStatBlockToYaml(blockHtml) {
+  const lines = [];
+  const name = ddbInlineMarkdown((/<h\d[^>]*>([\s\S]*?)<\/h\d>/i.exec(blockHtml) || [])[1] || "").replace(/[*_]/g, "");
+  lines.push(`name: ${ddbYaml(name || "Creature")}`);
+  const html = blockHtml.replace(/<h\d[^>]*>[\s\S]*?<\/h\d>/i, "");
+  // Ability scores (and saves that differ from the modifier).
+  const stats = [10, 10, 10, 10, 10, 10];
+  const saves = [];
+  for (const tr of html.match(/<tr[\s\S]*?<\/tr>/gi) || []) {
+    const th = ddbInlineMarkdown((/<th[^>]*>([\s\S]*?)<\/th>/i.exec(tr) || [])[1] || "").toUpperCase();
+    const idx = DDB_ABILITY_SHORT.indexOf(th);
+    if (idx < 0) continue;
+    const tds = (tr.match(/<td[^>]*>([\s\S]*?)<\/td>/gi) || []).map((c) => ddbInlineMarkdown(c).replace(/[−–]/g, "-"));
+    if (tds[0] && !isNaN(Number(tds[0]))) stats[idx] = Number(tds[0]);
+    if (tds[1] && tds[2] && tds[1] !== tds[2]) saves.push(`  - ${DDB_ABILITY_LONG[idx]}: ${parseInt(tds[2], 10) || 0}`);
+  }
+  const html2 = html.replace(/<table[\s\S]*?<\/table>/gi, "");
+  const sections = {};
+  let section = null;
+  let first = true;
+  for (const p of html2.match(/<p[^>]*>[\s\S]*?<\/p>/gi) || []) {
+    const cls = (/class="([^"]*)"/i.exec(p) || [])[1] || "";
+    const inner = p.replace(/^<p[^>]*>|<\/p>$/gi, "");
+    if (/monster-header/i.test(cls)) {
+      section = DDB_STATBLOCK_SECTIONS[ddbInlineMarkdown(inner).replace(/[*_]/g, "").trim().toLowerCase()] || "traits";
+      sections[section] = sections[section] || "";
+      continue;
+    }
+    if (section) {
+      sections[section] += p;
+      continue;
+    }
+    const label = /^\s*<(?:strong|b)[^>]*>([\s\S]*?)<\/(?:strong|b)>\s*([\s\S]*)$/i.exec(inner);
+    if (first && !label) {
+      // "Large Dragon, Neutral" / "Huge or Smaller Construct, Unaligned"
+      first = false;
+      const text = ddbInlineMarkdown(inner).replace(/[*_]/g, "");
+      const comma = text.lastIndexOf(",");
+      const head = comma >= 0 ? text.slice(0, comma).trim() : text.trim();
+      const words = head.split(/\s+/);
+      const type = words.pop() || "";
+      lines.push(`size: ${ddbYaml(words.join(" ") || "Medium")}`, `type: ${ddbYaml(type)}`);
+      if (comma >= 0) lines.push(`alignment: ${ddbYaml(text.slice(comma + 1).trim())}`);
+      continue;
+    }
+    first = false;
+    if (!label) continue;
+    const key = ddbInlineMarkdown(label[1]).replace(/[*_]/g, "").trim().toLowerCase();
+    const val = ddbInlineMarkdown(label[2]).trim();
+    if (key === "ac" || key === "armor class") lines.push(`ac: ${ddbYaml(val)}`);
+    else if (key === "hp" || key === "hit points") lines.push(`hp: ${ddbYaml(val)}`);
+    else if (key === "speed") lines.push(`speed: ${ddbYaml(val)}`);
+    else if (key === "skills") lines.push(`skills_text: ${ddbYaml(val)}`);
+    else if (key === "resistances") lines.push(`damage_resistances: ${ddbYaml(val)}`);
+    else if (key === "vulnerabilities") lines.push(`damage_vulnerabilities: ${ddbYaml(val)}`);
+    else if (key === "immunities") {
+      // 2024: "Poison, Psychic; Charmed, Exhaustion" (damage; conditions),
+      // or one list that mixes both.
+      const parts = val.split(";").map((x) => x.trim()).filter(Boolean);
+      let dmg = [];
+      let cond = [];
+      if (parts.length > 1) {
+        dmg = [parts[0]];
+        cond = parts.slice(1);
+      } else {
+        for (const x of val.split(",").map((y) => y.trim()).filter(Boolean)) (DDB_CONDITION_NAMES.has(x.toLowerCase()) ? cond : dmg).push(x);
+        dmg = dmg.length ? [dmg.join(", ")] : [];
+        cond = cond.length ? [cond.join(", ")] : [];
+      }
+      if (dmg.length) lines.push(`damage_immunities: ${ddbYaml(dmg.join("; "))}`);
+      if (cond.length) lines.push(`condition_immunities: ${ddbYaml(cond.join("; "))}`);
+    } else if (key === "senses") lines.push(`senses: ${ddbYaml(val)}`);
+    else if (key === "languages") lines.push(`languages: ${ddbYaml(val)}`);
+    else if (key === "cr" || key === "challenge") lines.push(`cr: ${ddbYaml(val)}`);
+  }
+  lines.push(`stats: [${stats.join(", ")}]`);
+  if (saves.length) lines.push("saves:", ...saves);
+  for (const key of ["traits", "actions", "bonus_actions", "reactions", "legendary_actions", "mythic_actions"]) {
+    const entries = ddbNamedEntries(sections[key]).filter((e) => e.name || e.desc);
+    if (!entries.length) continue;
+    lines.push(`${key}:`);
+    for (const e of entries) lines.push(`  - name: ${ddbYaml(e.name || "-")}`, `    desc: ${ddbYaml(e.desc)}`);
+  }
+  return lines.join("\n");
+}
+
+function ddbSourceName(def, cfg) {
+  if (def && (def.isHomebrew || def.isCustomItem)) return "Homebrew (D&D Beyond)";
+  const srcs = (def && Array.isArray(def.sources) ? def.sources : []).slice().sort((a, b) => (a.sourceType || 9) - (b.sourceType || 9));
+  for (const s of srcs) {
+    const id = Number(s && s.sourceId);
+    const name = (cfg && cfg.sources && cfg.sources.get(id)) || DDB_SOURCES[id];
+    if (name) return `${name}${s.pageNumber ? `, p. ${s.pageNumber}` : ""}`;
+  }
+  return "D&D Beyond";
+}
+// Tags for a note made from D&D Beyond data: homebrew stays recognisable as
+// homebrew, everything else is marked as coming from D&D Beyond.
+function ddbNoteTags(def) {
+  return def && (def.isHomebrew || def.isCustomItem) ? ["Homebrew", "DnD-Beyond"] : ["DnD-Beyond"];
+}
+// A note name from a D&D Beyond name: "Enlarge/Reduce" -> "Enlarge-Reduce".
+function ddbFileName(name) {
+  return String(name || "").replace(/[\\/]+/g, "-").replace(/[:*?"<>|#^[\]]/g, "").replace(/\s+/g, " ").trim();
+}
+
+function ddbPlural(n, unit) {
+  const u = String(unit || "").trim();
+  return `${n} ${Number(n) === 1 ? u : u.endsWith("s") ? u : `${u}s`}`;
+}
+
+// Spell definition -> the data object buildHomebrewSpellNote takes (plus
+// the extra statblock blocks for a summon spell's creature).
+function ddbSpellNoteData(def, cfg) {
+  const d = def || {};
+  const act = d.activation || {};
+  const actName = DDB_ACTIVATION[act.activationType] || "Action";
+  let castingTime = actName;
+  if (act.activationType === 6 || act.activationType === 7) castingTime = ddbPlural(act.activationTime || 1, actName);
+  else if (act.activationTime > 1) castingTime = `${act.activationTime} ${actName}s`;
+  if (d.castingTimeDescription) castingTime += `, ${ddbInlineMarkdown(d.castingTimeDescription).replace(/^[,\s]+/, "")}`;
+  if (d.ritual) castingTime += " or Ritual";
+
+  const r = d.range || {};
+  const aoe = r.aoeType && r.aoeValue ? ` (${r.aoeValue} ft. ${r.aoeType})` : r.aoeType ? ` (${r.aoeType})` : "";
+  let range;
+  if (r.origin === "Ranged") range = `${r.rangeValue || 0} ft.${aoe}`;
+  else range = `${r.origin || "Self"}${aoe}`;
+
+  const du = d.duration || {};
+  let duration;
+  if (du.durationType === "Instantaneous") duration = "Instantaneous";
+  else if ((du.durationType === "Time" || du.durationType === "Concentration") && du.durationUnit) duration = ddbPlural(du.durationInterval || 1, du.durationUnit);
+  else duration = du.durationType || "Instantaneous";
+
+  const comps = Array.isArray(d.components) ? d.components : [];
+  let attackSave = "None";
+  if (d.requiresSavingThrow && d.saveDcAbilityId) attackSave = `${DDB_ABILITY_SHORT[d.saveDcAbilityId - 1] || "DEX"} Save`;
+  else if (d.requiresAttackRoll) attackSave = d.attackType === 1 ? "Melee" : "Ranged";
+
+  const mods = Array.isArray(d.modifiers) ? d.modifiers : [];
+  const dmg = mods.filter((m) => m && m.type === "damage");
+  let effect;
+  if (dmg.length) effect = dmg.map((m) => `${(m.die && m.die.diceString) || ""} ${m.friendlySubtypeName || ""}`.trim()).filter(Boolean).join(", ");
+  else if (d.healing || (Array.isArray(d.healingDice) && d.healingDice.length) || mods.some((m) => m && m.type === "bonus" && /hit-points/.test(m.subType || ""))) effect = "Healing";
+  else effect = (Array.isArray(d.tags) && d.tags[0]) || "Utility";
+
+  const split = ddbSplitStatBlocks(d.description || "");
+  let description = ddbHtmlToMarkdown(split.rest);
+  let higher = "";
+  // "At Higher Levels." / "Using a Higher-Level Spell Slot." / "Cantrip
+  // Upgrade." paragraph -> its own line at the end, like the plugin's notes.
+  description = description.replace(/(^|\n\n)[*_]{1,3}\s*(At Higher Levels|Using a Higher-Level Spell Slot|Cantrip Upgrade)\.?\s*[*_]{1,3}\.?\s*([^\n]*(?:\n(?!\n)[^\n]*)*)/i, (m, pre, label, rest) => {
+    higher = rest.trim();
+    return pre;
+  }).trim();
+  const ups = [];
+  for (const m of mods) {
+    for (const h of (m && m.atHigherLevels && m.atHigherLevels.higherLevelDefinitions) || []) {
+      if (h && h.dice && h.dice.diceString) ups.push(`+ ${h.dice.diceString}`);
+    }
+  }
+  const upscale = ups.length ? ups[0] : higher ? higher.replace(/\s+/g, " ").slice(0, 120) : "";
+
+  return {
+    name: ddbFileName(d.name),
+    level: d.level || 0,
+    school: d.school || "Evocation",
+    castingTime,
+    verbal: comps.includes(1),
+    somatic: comps.includes(2),
+    material: comps.includes(3),
+    materialText: ddbDecodeEntities(d.componentsDescription || "").trim(),
+    concentration: !!d.concentration || du.durationType === "Concentration",
+    duration,
+    range,
+    attackSave,
+    effect,
+    upscale,
+    description,
+    higher,
+    source: ddbSourceName(d, cfg),
+    tags: ddbNoteTags(d),
+    extraBlocks: split.blocks.map((b) => "```statblock\n" + ddbStatBlockToYaml(b) + "\n```"),
+  };
+}
+
+// D&D Beyond item -> the item_category the item schema uses.
+function ddbItemCategory(d) {
+  const ft = String(d.filterType || "");
+  if (ft === "Weapon") return "Weapon";
+  if (ft === "Armor") return d.armorTypeId === 4 || /shield/i.test(`${d.baseArmorName || ""} ${d.type || ""}`) ? "Shield" : "Armor";
+  if (/^wondrous/i.test(ft)) return "Wondrous Item";
+  if (["Ring", "Rod", "Staff", "Wand", "Potion", "Scroll"].includes(ft)) return ft;
+  const sub = String(d.subType || "");
+  if (/ammunition/i.test(sub)) return "Ammunition";
+  if (/potion/i.test(sub)) return "Potion";
+  return "Adventuring Gear";
+}
+function ddbCostText(gp) {
+  const n = Number(gp);
+  if (!n) return "";
+  if (n >= 1) return `${+n.toFixed(2)} GP`;
+  if (n >= 0.1) return `${Math.round(n * 10)} SP`;
+  return `${Math.round(n * 100)} CP`;
+}
+
+// Item definition -> item note text (frontmatter per docs/item-schema.md,
+// so Equip computes its attack / AC / bonuses like any library item).
+function buildDdbItemNote(def, cfg) {
+  const d = def || {};
+  const category = ddbItemCategory(d);
+  const magic = !!d.magic;
+  const rarity = magic ? String(d.rarity || "Uncommon") : "";
+  const mods = Array.isArray(d.grantedModifiers) ? d.grantedModifiers : [];
+  const modVal = (m) => Number(m.fixedValue != null ? m.fixedValue : m.value) || 0;
+  const magicBonus = mods.filter((m) => m && m.type === "bonus" && m.subType === "magic").reduce((a, m) => a + modVal(m), 0);
+  const acBonus = mods.filter((m) => m && m.type === "bonus" && m.subType === "armor-class").reduce((a, m) => a + modVal(m), 0);
+  const fm = [];
+  if (magic) fm.push(`Rarity: ${rarity}`);
+  fm.push("type: object", "tags:", "  - Item", `  - item/${(magic ? rarity : "common").toLowerCase().replace(/\s+/g, "-")}`);
+  if (!magic) fm.push(`  - item/${category === "Weapon" ? "weapon" : category === "Armor" ? "armor" : category === "Shield" ? "shield" : "gear"}`);
+  for (const t of ddbNoteTags(d)) fm.push(`  - ${t}`);
+  fm.push(`item_category: ${category}`, `source: ${ddbYaml(ddbSourceName(d, cfg))}`);
+  const base = category === "Weapon" ? d.type : category === "Armor" || category === "Shield" ? d.baseArmorName : "";
+  if (magic && base && base !== d.name) fm.push(`item_base: ${ddbYaml(base)}`);
+  if (magic) {
+    fm.push(`requires_attunement: ${d.canAttune ? "true" : "false"}`);
+    fm.push(`attunement_note: ${d.canAttune && d.attunementDescription ? ddbYaml(d.attunementDescription) : '""'}`);
+  }
+  let subtitleBase = category;
+  if (category === "Weapon") {
+    const props = (Array.isArray(d.properties) ? d.properties : []).map((p) => p && p.name).filter(Boolean);
+    if (d.damage && d.damage.diceString) {
+      fm.push(`damage_dice: ${ddbYaml(d.damage.diceString)}`);
+      if (d.damageType) fm.push(`damage_type: ${d.damageType}`);
+    } else if (d.fixedDamage) {
+      fm.push(`damage_dice: ${ddbYaml(String(d.fixedDamage))}`);
+      if (d.damageType) fm.push(`damage_type: ${d.damageType}`);
+    }
+    const plain = props.filter((p) => !DDB_WEAPON_MASTERIES.has(p));
+    if (plain.length) fm.push(`weapon_properties: ${yamlList(plain)}`);
+    if (d.attackType === 2 || plain.includes("Thrown")) {
+      if (d.range) fm.push(`range_normal: ${Number(d.range) || 0}`, `range_long: ${Number(d.longRange) || Number(d.range) || 0}`);
+    }
+    const versatile = (d.properties || []).find((p) => p && p.name === "Versatile");
+    if (versatile && versatile.notes) fm.push(`versatile_dice: ${ddbYaml(versatile.notes)}`);
+    fm.push(`attack_bonus: ${magicBonus}`, `damage_bonus: ${magicBonus}`);
+    const mastery = props.find((p) => DDB_WEAPON_MASTERIES.has(p));
+    if (mastery) fm.push(`weapon_mastery: ${mastery}`);
+    subtitleBase = d.type && d.type !== d.name ? `Weapon (${d.type})` : "Weapon";
+  } else if (category === "Armor" || category === "Shield") {
+    const cat = category === "Shield" ? "Shield" : { 1: "Light", 2: "Medium", 3: "Heavy" }[d.armorTypeId] || "Light";
+    fm.push(`armor_category: ${cat}`);
+    if (d.armorClass != null) fm.push(`armor_class_base: ${Number(d.armorClass) || 0}`);
+    if (cat === "Medium") fm.push("armor_class_dex_cap: 2");
+    if (cat === "Heavy") fm.push("armor_class_dex_cap: 0");
+    fm.push(`armor_class_bonus: ${acBonus}`);
+    if (d.strengthRequirement) fm.push(`strength_requirement: ${Number(d.strengthRequirement) || 0}`);
+    if (Number(d.stealthCheck) === 2) fm.push("stealth_disadvantage: true");
+    subtitleBase = category === "Shield" ? "Shield" : d.baseArmorName && d.baseArmorName !== d.name ? `Armor (${d.baseArmorName})` : `${cat} Armor`;
+  } else if (acBonus) {
+    fm.push(`ac_bonus: ${acBonus}`);
+  }
+  const other = mods.filter((m) => m && m.type === "bonus" && !["magic", "armor-class"].includes(m.subType) && modVal(m));
+  if (other.length) {
+    fm.push("other_bonuses:");
+    for (const m of other) fm.push(`  - { stat: ${ddbYaml(m.friendlySubtypeName || m.subType)}, effect: "${modVal(m) >= 0 ? "+" : ""}${modVal(m)}" }`);
+  }
+  const cost = ddbCostText(d.cost);
+  if (!magic && cost) fm.push(`cost: ${ddbYaml(cost)}`);
+  if (Number(d.weight)) fm.push(`weight_lb: ${Number(d.weight)}`);
+
+  let subtitle = magic ? `${subtitleBase}, ${rarity.toLowerCase()}` : subtitleBase;
+  if (magic && d.canAttune) subtitle += d.attunementDescription ? ` (requires attunement ${d.attunementDescription})` : " (requires attunement)";
+  const body = ddbHtmlToMarkdown(d.description || d.snippet || "");
+  const tail = !magic && (cost || Number(d.weight)) ? `\n\n${cost ? `Cost ${cost}` : "No cost listed"}, ${Number(d.weight) ? `weight ${Number(d.weight)} lb.` : "negligible weight."}` : "";
+  return `---\n${fm.join("\n")}\n---\n\n###### ${ddbDecodeEntities(d.name || "Item")}\n_${subtitle}_\n___\n\n${body}${tail}\n`;
+}
+
+// A companion creature (char.creatures[].definition) -> the data object
+// buildHomebrewMonsterNote takes.
+function ddbCreatureNoteData(row, cfg) {
+  const d = (row && row.definition) || {};
+  const stats = [1, 2, 3, 4, 5, 6].map((id) => {
+    const s = (d.stats || []).find((x) => x && x.statId === id);
+    return s && s.value != null ? Number(s.value) : 10;
+  });
+  const signed = (n) => `${n >= 0 ? "+" : ""}${n}`;
+  const saves = (d.savingThrows || []).map((s) => {
+    const idx = Number(s && s.statId) - 1;
+    if (!(idx >= 0 && idx < 6)) return null;
+    const bonus = Math.floor((stats[idx] - 10) / 2) + (Number(s.bonusModifier) || 0) + (s.bonusModifier == null && s.value != null ? Number(s.value) || 0 : 0);
+    return { name: DDB_ABILITY_LONG[idx], bonus: String(bonus) };
+  }).filter(Boolean);
+  const skills = (d.skills || []).map((s) => s && DDB_MONSTER_SKILLS[s.skillId] && { name: DDB_MONSTER_SKILLS[s.skillId].toLowerCase(), bonus: String((Number(s.value) || 0) + (Number(s.additionalBonus) || 0)) }).filter(Boolean);
+  const speed = (d.movements || [])
+    .map((m) => m && `${DDB_MOVEMENTS[m.movementId] ? `${DDB_MOVEMENTS[m.movementId]} ` : ""}${m.speed} ft.${m.notes ? ` ${m.notes}` : ""}`)
+    .filter(Boolean)
+    .join(", ");
+  const senses = (d.senses || []).map((s) => s && `${DDB_SENSES[s.senseId] || "Sense"} ${s.notes || ""}`.trim()).filter(Boolean);
+  if (d.passivePerception) senses.push(`passive Perception ${d.passivePerception}`);
+  const langs = (d.languages || []).map((l) => l && (((cfg && cfg.languages && cfg.languages.get(l.languageId)) || DDB_LANGUAGES[l.languageId] || "") + (l.notes ? ` ${l.notes}` : "")).trim()).filter(Boolean);
+  if (d.languageNote) langs.push(ddbInlineMarkdown(d.languageNote));
+  const adj = { 1: [], 2: [], 3: [] };
+  for (const id of d.damageAdjustments || []) {
+    const a = ddbDamageAdjustment(id, cfg);
+    if (a && adj[a.type]) adj[a.type].push(a.name);
+  }
+  const conds = (d.conditionImmunities || []).map((id) => DDB_CONDITIONS[id]).filter(Boolean);
+  const alignment = (cfg && cfg.alignments && cfg.alignments.get(d.alignmentId)) || DDB_MONSTER_ALIGNMENTS[d.alignmentId] || "";
+  const hd = d.hitPointDice || {};
+  const hitDice = hd.diceString ? `${hd.diceString}${hd.fixedValue ? ` + ${hd.fixedValue}` : ""}` : "";
+  const entries = (html) => ddbNamedEntries(html).filter((e) => e.name || e.desc).map((e) => ({ name: e.name || "-", desc: e.desc }));
+  const flavor = [];
+  if (row && row.name && row.name !== d.name) flavor.push(`**${row.name}** (${d.name})`);
+  if (row && row.description) flavor.push(ddbHtmlToMarkdown(row.description));
+  if (d.characteristicsDescription) flavor.push(ddbHtmlToMarkdown(d.characteristicsDescription));
+  return {
+    name: ddbFileName(d.name || (row && row.name) || "Creature"),
+    size: DDB_SIZES[d.sizeId] || "Medium",
+    type: DDB_MONSTER_TYPES[d.typeId] || "Beast",
+    alignment,
+    ac: d.armorClass ? `${d.armorClass}${d.armorClassDescription ? ` ${ddbInlineMarkdown(d.armorClassDescription)}` : ""}` : "",
+    hp: d.averageHitPoints || 0,
+    hitDice,
+    speed,
+    stats,
+    saves,
+    skills,
+    damageVulnerabilities: adj[3].join(", "),
+    damageResistances: adj[1].join(", "),
+    damageImmunities: adj[2].join(", "),
+    conditionImmunities: conds.join(", "),
+    senses: senses.join(", "),
+    languages: langs.join(", "),
+    cr: ddbChallengeRating(d.challengeRatingId),
+    traits: entries(d.specialTraitsDescription),
+    actions: entries(d.actionsDescription),
+    bonusActions: entries(d.bonusActionsDescription),
+    reactions: entries(d.reactionsDescription),
+    legendaryActions: entries(d.legendaryActionsDescription),
+    flavorText: flavor.filter(Boolean).join("\n\n"),
+    source: ddbSourceName(d, cfg),
+    tags: ddbNoteTags(d),
+  };
+}
+
+// Every spell, item and creature note in the vault, looked up by a loose
+// name key (case, spaces and punctuation ignored), so "Enlarge/Reduce"
+// finds "Enlarge-Reduce" and "Mage Armor" finds "mage-armor-xphb".
+function buildDdbNoteIndex(app) {
+  const idx = { spell: new Map(), item: new Map(), creature: new Map() };
+  const put = (map, name, file) => {
+    const k = spellNameKey(name);
+    if (k && !map.has(k)) map.set(k, file);
+  };
+  for (const p of getAllSpellNotes(app)) {
+    put(idx.spell, p.file.basename, p.file);
+    put(idx.spell, spellNameOf(p), p.file);
+  }
+  for (const p of getAllItemNotes(app)) {
+    put(idx.item, p.file.basename, p.file);
+    if (p.fm && typeof p.fm.name === "string") put(idx.item, p.fm.name, p.file);
+  }
+  for (const p of getAllMonsterNotes(app)) put(idx.creature, p.file.basename, p.file);
+  return {
+    idx,
+    add(kind, name, file) {
+      put(idx[kind], name, file);
+    },
+    find(kind, name) {
+      const map = idx[kind];
+      const n = String(name || "");
+      const tries = [n];
+      if (kind === "item") {
+        // "Leather" -> "Leather Armor", "Clothes, Common" -> "Common
+        // Clothes", "Rope, Hempen (50 feet)" -> "Rope, Hempen".
+        tries.push(`${n} Armor`);
+        const comma = /^([^,]+),\s*(.+)$/.exec(n);
+        if (comma) tries.push(`${comma[2]} ${comma[1]}`);
+        tries.push(n.replace(/\s*\([^)]*\)\s*$/, ""));
+      }
+      for (const t of tries) {
+        const f = map.get(spellNameKey(t));
+        if (f) return f;
+      }
+      return null;
+    },
+  };
+}
+
+// The spells / items / creatures of a D&D Beyond character with no note
+// in the vault (one entry per name).
+function findDdbMissingNotes(index, char) {
+  const out = { spells: [], items: [], creatures: [] };
+  const seen = new Set();
+  const once = (kind, name) => {
+    const k = `${kind}:${spellNameKey(name)}`;
+    if (seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  };
+  for (const sp of ddbCharacterSpells(char)) {
+    const def = sp.definition;
+    if (!def || !def.name || index.find("spell", def.name) || !once("spell", def.name)) continue;
+    out.spells.push({ kind: "spell", name: def.name, level: def.level || 0, def });
+  }
+  for (const it of (char && char.inventory) || []) {
+    const def = it && it.definition;
+    if (!def || !def.name || index.find("item", def.name) || !once("item", def.name)) continue;
+    out.items.push({ kind: "item", name: def.name, magic: !!def.magic, def });
+  }
+  for (const row of (char && char.creatures) || []) {
+    const def = row && row.definition;
+    if (!def || !def.name || index.find("creature", def.name) || !once("creature", def.name)) continue;
+    out.creatures.push({ kind: "creature", name: def.name, def, row });
+  }
+  return out;
+}
+
+function ddbCharacterSpells(char) {
+  const list = [];
+  if (char && Array.isArray(char.classSpells)) for (const cs of char.classSpells) for (const sp of (cs && cs.spells) || []) list.push(sp);
+  for (const src of ["race", "background", "feat", "class", "item"]) for (const sp of (char && char.spells && char.spells[src]) || []) list.push(sp);
+  return list;
+}
+
+async function ddbEnsureFolder(app, path) {
+  let built = "";
+  for (const seg of String(path || "").split("/").filter(Boolean)) {
+    built = built ? `${built}/${seg}` : seg;
+    if (!app.vault.getAbstractFileByPath(built)) {
+      try {
+        await app.vault.createFolder(built);
+      } catch (e) {
+        // May already exist.
+      }
+    }
+  }
+  return built;
+}
+// The subfolder for a spell level under the spell library: an existing one
+// ("1st Level Spells", "Triky (Cantrips)") is reused, else one is made.
+async function spellLevelFolder(app, libraryFolder, level) {
+  await ddbEnsureFolder(app, libraryFolder);
+  const root = app.vault.getAbstractFileByPath(libraryFolder);
+  if (root && Array.isArray(root.children)) {
+    const want = level === 0 ? /cantrip|trik/i : new RegExp(`(^|\\D)${spellLevelOrdinal(level)}\\b`, "i");
+    const match = root.children.find((c) => c instanceof TFolder && want.test(c.name));
+    if (match) return match.path;
+  }
+  const folder = `${libraryFolder}/${level === 0 ? "Cantrips" : `${spellLevelOrdinal(level)} Level`}`;
+  await ddbEnsureFolder(app, folder);
+  return folder;
+}
+async function ddbCreateNote(app, folder, baseName, content) {
+  const safe = ddbFileName(baseName) || "Untitled";
+  let path = `${folder}/${safe}.md`;
+  for (let n = 2; app.vault.getAbstractFileByPath(path); n++) path = `${folder}/${safe} (${n}).md`;
+  return app.vault.create(path, content);
+}
+
+// Where new notes go: the library folders from Settings, or a "D&D Beyond"
+// folder when one isn't set.
+function ddbNoteFolders(settings) {
+  const s = settings || {};
+  const clean = (p) => String(p || "").replace(/^\/+|\/+$/g, "").trim();
+  return {
+    spell: clean(s.spellLibraryFolder) || "D&D Beyond/Spells",
+    item: clean(s.itemLibraryFolder) || "D&D Beyond/Items",
+    creature: clean(s.monsterLibraryFolder) || "D&D Beyond/Creatures",
+  };
+}
+
+// Writes a note for each entry; returns { created: [{ entry, file }],
+// failed: [{ entry, error }] } and adds the new notes to the index.
+async function createDdbNotes(app, settings, entries, index, cfg) {
+  const folders = ddbNoteFolders(settings);
+  const created = [];
+  const failed = [];
+  for (const e of entries) {
+    try {
+      let file;
+      if (e.kind === "spell") {
+        const data = ddbSpellNoteData(e.def, cfg);
+        file = await ddbCreateNote(app, await spellLevelFolder(app, folders.spell, data.level), data.name, buildHomebrewSpellNote(data));
+      } else if (e.kind === "item") {
+        const folder = `${folders.item}/${e.def.magic ? String(e.def.rarity || "Uncommon") : "Common"}`;
+        await ddbEnsureFolder(app, folder);
+        file = await ddbCreateNote(app, folder, e.def.name, buildDdbItemNote(e.def, cfg));
+      } else if (e.kind === "creature") {
+        await ddbEnsureFolder(app, folders.creature);
+        const data = ddbCreatureNoteData(e.row || { definition: e.def }, cfg);
+        file = await ddbCreateNote(app, folders.creature, data.name, buildHomebrewMonsterNote(data));
+      }
+      if (file) {
+        created.push({ entry: e, file });
+        if (index) index.add(e.kind, e.name, file);
+      }
+    } catch (err) {
+      failed.push({ entry: e, error: (err && err.message) || String(err) });
+    }
+  }
+  return { created, failed };
+}
+
+// "Create notes for what's missing?" before an import - one checkbox per
+// group. Resolves with the picked entries ([] = none), or null if closed.
+class DdbMissingNotesModal extends Modal {
+  constructor(app, missing, folders, onDone) {
+    super(app);
+    this.missing = missing;
+    this.folders = folders;
+    this.onDone = onDone;
+    this.done = false;
+  }
+  onOpen() {
+    const { contentEl } = this;
+    contentEl.empty();
+    contentEl.addClass("dnd-ddb-missing-modal");
+    contentEl.createEl("h3", { text: "Notes missing in your vault" });
+    contentEl.createEl("p", {
+      cls: "setting-item-description",
+      text: "These spells, items and creatures from D&D Beyond have no note in this vault. The plugin can write one for each, filled in from D&D Beyond, so the sheet links them (and Equip computes weapons, armor and bonuses).",
+    });
+    const groups = [
+      { key: "spells", label: "Spells", list: this.missing.spells, folder: this.folders.spell },
+      { key: "magic", label: "Magic items", list: this.missing.items.filter((i) => i.magic), folder: this.folders.item },
+      { key: "gear", label: "Weapons, armor & gear", list: this.missing.items.filter((i) => !i.magic), folder: this.folders.item },
+      { key: "creatures", label: "Creatures", list: this.missing.creatures, folder: this.folders.creature },
+    ].filter((g) => g.list.length);
+    this.checks = [];
+    for (const g of groups) {
+      const box = contentEl.createEl("div", { cls: "dnd-ddb-missing-group" });
+      const label = box.createEl("label", { cls: "dnd-ddb-missing-label" });
+      const cb = label.createEl("input", { type: "checkbox" });
+      cb.checked = true;
+      label.createEl("strong", { text: ` ${g.label} (${g.list.length})` });
+      label.createSpan({ cls: "setting-item-description", text: ` → ${g.folder}` });
+      box.createEl("div", { cls: "setting-item-description dnd-ddb-missing-names", text: g.list.map((e) => (e.kind === "spell" ? `${e.name} (${e.level === 0 ? "cantrip" : `level ${e.level}`})` : e.name)).join(", ") });
+      this.checks.push({ cb, list: g.list });
+    }
+    contentEl.createEl("p", {
+      cls: "setting-item-description",
+      text: "Set your own Spell / Item / Monster library folders in Settings → Homebrew Content to file them there.",
+    });
+    const row = contentEl.createEl("div", { cls: "modal-button-container" });
+    const skip = row.createEl("button", { text: "Import without notes" });
+    skip.addEventListener("click", () => this.finish([]));
+    const go = row.createEl("button", { text: "Create notes and import", cls: "mod-cta" });
+    go.addEventListener("click", () => this.finish(this.checks.filter((c) => c.cb.checked).flatMap((c) => c.list)));
+  }
+  finish(picked) {
+    this.done = true;
+    this.close();
+    this.onDone(picked);
+  }
+  onClose() {
+    this.contentEl.empty();
+    if (!this.done) this.onDone(null);
+  }
+}
+function askDdbMissingNotes(app, missing, folders) {
+  return new Promise((resolve) => new DdbMissingNotesModal(app, missing, folders, resolve).open());
+}
+function ddbPluginSettings(app) {
+  const p = app && app.plugins && app.plugins.plugins && app.plugins.plugins["onednd-character-sheet"];
+  return (p && p.settings) || {};
+}
+
 const DDB_SKILL_DEFS = [
   { name: "Acrobatics", stat: "dex", key: "acrobatics" },
   { name: "Animal Handling", stat: "wis", key: "animal-handling" },
@@ -13601,6 +14435,14 @@ function buildCharSheetFields(app, leftCol, rightCol, page, isCreate) {
   portraitFileInput.style.display = "none";
   const portraitBrowseBtn = portraitRow.createEl("button", { cls: "action-btn-update", text: "Browse..." });
   portraitBrowseBtn.onclick = () => portraitFileInput.click();
+  const portraitVaultBtn = portraitRow.createEl("button", { cls: "action-btn-update", text: "From vault..." });
+  portraitVaultBtn.onclick = (ev) => {
+    ev.preventDefault();
+    new VaultImagePickerModal(app, (picked) => {
+      selectedPortraitFile = picked;
+      portraitStatus.textContent = `New: ${picked.vaultPath} (saved on Save)`;
+    }).open();
+  };
   const portraitStatus = portraitRow.createEl("span", { cls: "condition-desc", text: page.cover || "player.png" });
   let selectedPortraitFile = null;
   portraitFileInput.onchange = () => {
@@ -19683,7 +20525,7 @@ function openHomebrewFeatWizard(onDone) {
 
 function buildHomebrewMonsterNote(data) {
   const type = data.type || "Humanoid";
-  const fm = [`Type: ${type}`, `CR: ${data.cr || "0"}`, `Size: ${data.size || "Medium"}`, "tags:", "  - Monster", `  - ${type}`, "  - Homebrew"];
+  const fm = [`Type: ${type}`, `CR: ${data.cr || "0"}`, `Size: ${data.size || "Medium"}`, "tags:", "  - Monster", `  - ${type}`, ...(Array.isArray(data.tags) && data.tags.length ? data.tags : ["Homebrew"]).map((t) => `  - ${t}`)];
   // Same "always populated, falling back to the literal Homebrew" reasoning
   // as buildHomebrewItemNote's own source field above - never silently
   // missing on a note that's meant to be traceable.
@@ -19723,8 +20565,9 @@ function buildHomebrewMonsterNote(data) {
     if (!clean.length) return;
     sb.push(`${key}:`);
     for (const e of clean) {
-      sb.push(`  - name: ${e.name.trim()}`);
-      sb.push(`    desc: ${yamlQuote(e.desc || "")}`);
+      sb.push(`  - name: ${JSON.stringify(e.name.trim())}`);
+      // JSON string = YAML double-quoted string with "\n" kept as a line break.
+      sb.push(`    desc: ${JSON.stringify(String(e.desc || ""))}`);
     }
   };
   pushEntryList("traits", data.traits);
@@ -19764,7 +20607,7 @@ function buildHomebrewSpellNote(data) {
   if (data.verbal) { comps.push("  - Verbal"); short.push("V"); }
   if (data.somatic) { comps.push("  - Somatic"); short.push("S"); }
   if (data.material) { comps.push("  - Material"); short.push(data.materialText ? `M (${data.materialText})` : "M"); }
-  const lines = ["---", "tags:", "  - Homebrew", `source: ${yamlQuote(source)}`];
+  const lines = ["---", "tags:", ...(Array.isArray(data.tags) && data.tags.length ? data.tags : ["Homebrew"]).map((t) => `  - ${t}`), `source: ${yamlQuote(source)}`];
   lines.push(`Spell level: ${level}`);
   lines.push(`School type: ${data.school}`);
   lines.push(`Casting Time: ${yamlQuote(data.castingTime)}`);
@@ -19788,6 +20631,8 @@ function buildHomebrewSpellNote(data) {
   if (String(data.higher || "").trim()) {
     lines.push(`**_${level === 0 ? "Cantrip Upgrade." : "Using a Higher-Level Spell Slot."}_** ${String(data.higher).trim()}`, "");
   }
+  // A summon spell's creature (from D&D Beyond), as statblock blocks.
+  for (const block of data.extraBlocks || []) lines.push(block, "");
   lines.push("#Spell", "");
   return lines.join("\n");
 }
@@ -20753,6 +21598,7 @@ async function buildDdbRefreshChanges(app, mainFile, snap) {
   const spellFm = read(app.vault.getAbstractFileByPath(companionFilePath(app, mainFile, "Spells")));
   const invFm = read(app.vault.getAbstractFileByPath(companionFilePath(app, mainFile, "Inventory")));
   const defFm = read(app.vault.getAbstractFileByPath(companionFilePath(app, mainFile, "Defenses")));
+  const crFm = read(app.vault.getAbstractFileByPath(companionFilePath(app, mainFile, "Creatures")));
 
   const groups = [];
   const group = (title) => {
@@ -20852,6 +21698,14 @@ async function buildDdbRefreshChanges(app, mainFile, snap) {
     add(feats, `Add ${d.category || "feature"}: ${n}`, true, { kind: "feature", draft: d });
   }
 
+  // ---- New notes for what the vault doesn't have ----
+  const missing = snap.missingNotes || { spells: [], items: [], creatures: [] };
+  const folders = ddbNoteFolders(ddbPluginSettings(app));
+  const notesG = group("New notes in your vault");
+  for (const e of missing.spells) add(notesG, `Spell note: ${e.name} → ${folders.spell}`, true, { kind: "noteCreate", entry: e });
+  for (const e of missing.items) add(notesG, `${e.magic ? "Magic item" : "Item"} note: ${e.name} → ${folders.item}`, true, { kind: "noteCreate", entry: e });
+  for (const e of missing.creatures) add(notesG, `Creature note: ${e.name} → ${folders.creature}`, true, { kind: "noteCreate", entry: e });
+
   // ---- Spells ----
   const spells = group("Spells");
   const curSpellLinks = Array.isArray(spellFm.spells) ? spellFm.spells : [];
@@ -20860,6 +21714,14 @@ async function buildDdbRefreshChanges(app, mainFile, snap) {
   for (const sel of fd.spellSelections || []) for (const n of sel.spellNames || []) ddbSpellNames.push(n);
   const ddbSpellSet = new Set(ddbSpellNames.map((n) => n.toLowerCase()));
   for (const n of ddbSpellNames) if (!curSpellNames.has(n.toLowerCase())) add(spells, `Add ${n}`, true, { kind: "spellAdd", name: n });
+  // Spells that get a note above are added with it (skipped if its note
+  // isn't made).
+  const curSpellKeys = new Set(curSpellLinks.map((l) => spellNameKey(ddbLinkName(l))));
+  for (const e of missing.spells) {
+    if (curSpellKeys.has(spellNameKey(e.name))) continue;
+    ddbSpellSet.add(ddbFileName(e.name).toLowerCase());
+    add(spells, `Add ${e.name} (with its new note)`, true, { kind: "spellAdd", name: ddbFileName(e.name), noteKey: `spell:${spellNameKey(e.name)}` });
+  }
   for (const l of curSpellLinks) {
     const n = ddbLinkName(l);
     if (n && !ddbSpellSet.has(n.toLowerCase())) add(spells, `Remove ${n} (not on D&D Beyond)`, false, { kind: "spellRemove", link: l });
@@ -20874,10 +21736,12 @@ async function buildDdbRefreshChanges(app, mainFile, snap) {
   for (const g of fd.gearItems || []) {
     const row = curItems.find((r, i) => !usedRows.has(i) && r && String(r.name || "").toLowerCase() === String(g.name).toLowerCase() && usedRows.add(i));
     const equipped = !!equippedById.get(g.id);
+    const noteKey = !g.item_link && missing.items.some((e) => spellNameKey(e.name) === spellNameKey(g.name)) ? `item:${spellNameKey(g.name)}` : "";
     if (!row) {
-      add(inv, `Add ${g.name}${Number(g.qty) > 1 ? ` ×${g.qty}` : ""}${equipped ? " (equipped)" : ""}`, true, { kind: "itemAdd", gear: { ...g, equipped } });
+      add(inv, `Add ${g.name}${Number(g.qty) > 1 ? ` ×${g.qty}` : ""}${equipped ? " (equipped)" : ""}`, true, { kind: "itemAdd", gear: { ...g, equipped }, noteKey });
       continue;
     }
+    if (noteKey && !row.item_link) add(inv, `${g.name}: link to its new note`, true, { kind: "itemLink", rowId: row.id, name: row.name, noteKey });
     if (Number(row.qty ?? 1) !== Number(g.qty ?? 1)) add(inv, `${g.name}: quantity ${row.qty ?? 1} → ${g.qty ?? 1}`, true, { kind: "itemQty", rowId: row.id, name: row.name, qty: Number(g.qty) || 1 });
     if (!!row.equipped !== equipped) add(inv, `${g.name}: ${equipped ? "equip" : "unequip"}`, true, { kind: "itemEquip", rowId: row.id, name: row.name, equipped });
   }
@@ -20909,11 +21773,34 @@ async function buildDdbRefreshChanges(app, mainFile, snap) {
     if (c && c.name && !ddbDefs.some((d) => sameDef(c, d))) add(defs, `Remove ${c.type || ""}: ${c.name} (not on D&D Beyond)`.replace(" : ", ": "), false, { kind: "defRemove", def: c });
   }
 
-  return { groups: groups.filter((g) => g.items.length), unmatchedSpells: unmatched };
+  // ---- Creatures ----
+  const crG = group("Creatures");
+  const curCreatures = Array.isArray(crFm.creatures_list) ? crFm.creatures_list : [];
+  const crKey = (c) => spellNameKey(typeof c === "string" ? ddbLinkName(c) : (c && c.name) || "");
+  const haveCr = new Set(curCreatures.map(crKey));
+  for (const row of (snap.char && snap.char.creatures) || []) {
+    const def = row && row.definition;
+    if (!def || !def.name || haveCr.has(spellNameKey(def.name)) || (row.name && haveCr.has(spellNameKey(row.name)))) continue;
+    haveCr.add(spellNameKey(def.name));
+    const entry = (snap.creatureEntries || []).find((c) => crKey(c) === spellNameKey(def.name) || crKey(c) === spellNameKey(row.name || "")) || { name: row.name || def.name };
+    add(crG, `Add ${row.name || def.name}`, true, { kind: "creatureAdd", entry, noteKey: `creature:${spellNameKey(def.name)}` });
+  }
+
+  // Spells only listed as "no note" when no note is offered for them.
+  const offered = new Set(missing.spells.map((e) => spellNameKey(e.name)));
+  const stillUnmatched = unmatched.filter((u) => !offered.has(spellNameKey(String(u).replace(/\s*\(Level[^)]*\)\s*$/, ""))));
+  return { groups: groups.filter((g) => g.items.length), unmatchedSpells: stillUnmatched };
 }
 
 async function applyDdbRefreshChanges(app, mainFile, snap, picked) {
   const of = (kind) => picked.filter((c) => c.kind === kind);
+  // New notes first, so the spells / items / creatures below can link them.
+  const madeNotes = new Map();
+  if (of("noteCreate").length) {
+    const res = await createDdbNotes(app, ddbPluginSettings(app), of("noteCreate").map((c) => c.entry), null, await fetchDdbConfig());
+    for (const r of res.created) madeNotes.set(`${r.entry.kind}:${spellNameKey(r.entry.name)}`, r.file);
+    if (res.failed.length) new Notice(`Couldn't create notes for: ${res.failed.map((f) => f.entry.name).join(", ")}`, 8000);
+  }
   const fd = snap.formData;
   const newLevel = (of("main").find((c) => c.key === "level") || {}).to;
 
@@ -21028,13 +21915,24 @@ async function applyDdbRefreshChanges(app, mainFile, snap, picked) {
       const removeSet = new Set(of("spellRemove").map((c) => c.link));
       const list = (sfm.spells || []).filter((l) => !removeSet.has(l));
       const have = new Set(list.map((l) => ddbLinkName(l).toLowerCase()));
-      for (const c of of("spellAdd")) if (!have.has(c.name.toLowerCase())) list.push(`[[${c.name}]]`);
+      for (const c of of("spellAdd")) {
+        let name = c.name;
+        if (c.noteKey) {
+          const f = madeNotes.get(c.noteKey);
+          if (!f) continue; // its note wasn't made
+          name = f.basename;
+        }
+        if (!have.has(name.toLowerCase())) {
+          list.push(`[[${name}]]`);
+          have.add(name.toLowerCase());
+        }
+      }
       sfm.spells = list;
     });
   }
 
   // ---- Inventory + coins ----
-  const invKinds = ["itemAdd", "itemQty", "itemEquip", "itemRemove", "currency"];
+  const invKinds = ["itemAdd", "itemQty", "itemEquip", "itemRemove", "itemLink", "currency"];
   if (picked.some((c) => invKinds.includes(c.kind))) {
     const invFile = await ensureInventorySubFile(app, mainFile);
     let items = null;
@@ -21051,9 +21949,15 @@ async function applyDdbRefreshChanges(app, mainFile, snap, picked) {
       }
       const removing = of("itemRemove");
       list = list.filter((r) => !removing.some((c) => sameRow(r, c)));
+      for (const c of of("itemLink")) {
+        const r = list.find((x) => sameRow(x, c));
+        const f = madeNotes.get(c.noteKey);
+        if (r && f && !r.item_link) r.item_link = buildItemWikilink(f);
+      }
       for (const c of of("itemAdd")) {
         const g = c.gear;
-        list.push({ id: genId(), name: g.name, weight: g.weight ?? "", qty: g.qty ?? 1, cost: g.cost ?? "", equipped: !!g.equipped, item_link: g.item_link || "" });
+        const f = c.noteKey ? madeNotes.get(c.noteKey) : null;
+        list.push({ id: genId(), name: g.name, weight: g.weight ?? "", qty: g.qty ?? 1, cost: g.cost ?? "", equipped: !!g.equipped, item_link: g.item_link || (f ? buildItemWikilink(f) : "") });
       }
       ifm.inventory_list = list;
       for (const c of of("currency")) ifm.currency = { ...(ifm.currency || {}), ...c.currency };
@@ -21062,6 +21966,19 @@ async function applyDdbRefreshChanges(app, mainFile, snap, picked) {
     // Recomputes weapon attacks, AC and item ability bonuses from what's
     // now equipped (and refreshes the Actions tab).
     await resyncInventoryEffects(app, mainFile, items);
+  }
+
+  // ---- Creatures ----
+  if (of("creatureAdd").length) {
+    const crFile = await ensureCharacterFile(app, mainFile, "Creatures", "---\ncssclasses:\n  - dnd-sheet\ncreatures_list: []\n---\n");
+    await app.fileManager.processFrontMatter(crFile, (cfm) => {
+      const list = Array.isArray(cfm.creatures_list) ? cfm.creatures_list : [];
+      for (const c of of("creatureAdd")) {
+        const f = c.noteKey ? madeNotes.get(c.noteKey) : null;
+        list.push(f ? `[[${f.basename}]]` : c.entry);
+      }
+      cfm.creatures_list = list;
+    });
   }
 
   // ---- Defenses ----
@@ -27819,6 +28736,21 @@ tags:
       return;
     }
 
+    // Spells / items / creatures with no note in this vault: offer to write
+    // one for each (filled in from D&D Beyond) before anything is linked.
+    const ddbCfg = await fetchDdbConfig();
+    const noteIndex = buildDdbNoteIndex(this.app);
+    const missingNotes = findDdbMissingNotes(noteIndex, char);
+    let notesReport = null;
+    if (!(opts && opts.snapshotOnly) && missingNotes.spells.length + missingNotes.items.length + missingNotes.creatures.length) {
+      const pickedNotes = await askDdbMissingNotes(this.app, missingNotes, ddbNoteFolders(this.settings));
+      if (pickedNotes === null) {
+        new Notice("D&D Beyond import cancelled.");
+        return;
+      }
+      if (pickedNotes.length) notesReport = await createDdbNotes(this.app, this.settings, pickedNotes, noteIndex, ddbCfg);
+    }
+
     const totalLevel = ddbCalcLevel(char) || 1;
     const pb = proficiencyBonusForLevel(totalLevel);
     const rawStats = ddbComputeRawStats(char);
@@ -27960,23 +28892,18 @@ tags:
     // link-based, not a self-contained spell database) - anything that
     // doesn't match is listed in the Notes companion instead, so nothing
     // D&D Beyond reported is silently dropped.
-    const ddbSpells = [];
-    if (Array.isArray(char.classSpells)) {
-      for (const cs of char.classSpells) for (const sp of cs.spells || []) ddbSpells.push(sp);
-    }
-    for (const src of ["race", "background", "feat", "class", "item"]) {
-      for (const sp of (char.spells && char.spells[src]) || []) ddbSpells.push(sp);
-    }
-    const spellNotesByName = new Map();
-    for (const p of getAllSpellNotes(this.app)) spellNotesByName.set(p.file.basename.toLowerCase(), p.file);
+    const ddbSpells = ddbCharacterSpells(char);
     const matchedSpellNames = [];
     const unmatchedSpells = [];
     for (const sp of ddbSpells) {
       const def = sp.definition;
       if (!def || !def.name) continue;
-      const match = spellNotesByName.get(def.name.toLowerCase());
-      if (match) matchedSpellNames.push(match.basename);
-      else unmatchedSpells.push(`${def.name} (Level ${def.level != null ? def.level : 0}${sp.prepared ? ", prepared" : ""})`);
+      // Loose name match (case / punctuation ignored): "Enlarge/Reduce"
+      // finds the vault's "Enlarge-Reduce".
+      const match = noteIndex.find("spell", def.name);
+      if (match) {
+        if (!matchedSpellNames.includes(match.basename)) matchedSpellNames.push(match.basename);
+      } else unmatchedSpells.push(`${def.name} (Level ${def.level != null ? def.level : 0}${sp.prepared ? ", prepared" : ""})`);
     }
 
     // Inventory: try to link each item to an existing #Item note by exact
@@ -27984,14 +28911,12 @@ tags:
     // drives Actions/AC the same way "Link Item" does - falls back to a
     // plain unlinked row (name/qty/weight only) otherwise, same as any
     // manually "Add Inventory"-ed item.
-    const itemNotesByName = new Map();
-    for (const p of getAllItemNotes(this.app)) itemNotesByName.set(p.file.basename.toLowerCase(), p.file);
     const gearItems = [];
     const equippedFlags = [];
     for (const item of char.inventory || []) {
       const def = item.definition;
       if (!def || !def.name) continue;
-      const match = itemNotesByName.get(def.name.toLowerCase());
+      const match = noteIndex.find("item", def.name);
       const gid = genId();
       gearItems.push({
         id: gid,
@@ -28002,6 +28927,21 @@ tags:
         item_link: match ? buildItemWikilink(match) : "",
       });
       equippedFlags.push({ id: gid, equipped: !!item.equipped });
+    }
+    // D&D Beyond "custom items" (typed in on the character) - plain rows.
+    for (const ci of char.customItems || []) {
+      if (!ci || !String(ci.name || "").trim()) continue;
+      const gid = genId();
+      gearItems.push({ id: gid, name: String(ci.name).trim(), weight: ci.weight != null ? ci.weight : "", qty: ci.quantity || 1, cost: ci.cost != null ? String(ci.cost) : "", item_link: "" });
+      equippedFlags.push({ id: gid, equipped: false });
+    }
+    // Companion creatures: a link to the creature's note, or just its name.
+    const creatureEntries = [];
+    for (const row of char.creatures || []) {
+      const def = row && row.definition;
+      if (!def || !def.name) continue;
+      const file = noteIndex.find("creature", def.name);
+      creatureEntries.push(file ? `[[${file.basename}]]` : { name: row.name || def.name });
     }
 
     const formData = {
@@ -28038,7 +28978,7 @@ tags:
     };
 
     if (opts && opts.snapshotOnly) {
-      return { char, formData, allMods, importedProficiencies, equippedFlags, unmatchedSpells };
+      return { char, formData, allMods, importedProficiencies, equippedFlags, unmatchedSpells, missingNotes, creatureEntries };
     }
 
     let newFile;
@@ -28138,6 +29078,19 @@ tags:
     // match a note in this vault) it's kept in the Scratchpad instead of
     // being silently dropped or forced into a link field it doesn't
     // belong in.
+    if (creatureEntries.length) {
+      try {
+        const crFile = await ensureCharacterFile(this.app, newFile, "Creatures", "---\ncssclasses:\n  - dnd-sheet\ncreatures_list: []\n---\n");
+        await this.app.fileManager.processFrontMatter(crFile, (cfm) => {
+          const list = Array.isArray(cfm.creatures_list) ? cfm.creatures_list : [];
+          for (const e of creatureEntries) list.push(e);
+          cfm.creatures_list = list;
+        });
+      } catch (e) {
+        // Non-fatal.
+      }
+    }
+
     try {
       const notes = char.notes || {};
       const traits = char.traits || {};
@@ -28227,7 +29180,13 @@ other_notes: []
       // Non-fatal.
     }
 
-    new Notice(`Imported "${char.name}" from D&D Beyond (Level ${totalLevel} ${classNames.join(" / ")}).`);
+    let notesLine = "";
+    if (notesReport) {
+      const made = notesReport.created.length;
+      notesLine = made ? ` Created ${made} note${made === 1 ? "" : "s"} for spells, items and creatures that weren't in the vault.` : "";
+      if (notesReport.failed.length) notesLine += ` ${notesReport.failed.length} couldn't be created: ${notesReport.failed.map((f) => f.entry.name).join(", ")}.`;
+    }
+    new Notice(`Imported "${char.name}" from D&D Beyond (Level ${totalLevel} ${classNames.join(" / ")}).${notesLine}`, notesLine ? 8000 : undefined);
   }
 
   // Looks up the live "Iconize" (obsidian-icon-folder) community plugin
