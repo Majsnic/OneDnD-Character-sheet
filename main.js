@@ -14663,12 +14663,10 @@ class SkillsTracker extends MarkdownRenderChild {
 
     for (const item of skills) {
       const row = el.createEl("div", { cls: "stat-row" });
-      // Expertise (double proficiency bonus) gets its own glyph - a dot
-      // with a ring around it ("◉" FISHEYE) - instead of the plain
-      // filled dot proficiency alone uses, so the two are distinguishable
-      // at a glance without needing any extra CSS. Falls back to plain
-      // proficient/not-proficient for every other skill, exactly as before.
-      const dotChar = item.expertise ? "◉" : (item.prof ? "●" : "○");
+      // Half-filled circle = proficient, full circle = expertise (double
+      // proficiency bonus), empty = neither - the same marks the deloaf
+      // PDF export uses.
+      const dotChar = item.expertise ? "●" : (item.prof ? "◐" : "○");
       const dotTitle = item.expertise ? "Expertise (double proficiency bonus)" : (item.prof ? "Proficient" : "Not proficient");
       row.createEl("span", {
         cls: item.expertise ? "stat-dot stat-dot-expertise" : "stat-dot",
@@ -25100,7 +25098,7 @@ class CompactCharacterCard extends MarkdownRenderChild {
     const list = (abFm.skills_list || []).filter((s) => s && s.name);
     for (const sk of list) {
       const row = sec.createDiv({ cls: "onednd-cc-skill" });
-      const mark = sk.expertise ? "◉" : sk.prof ? "●" : sk.half ? "◐" : "○";
+      const mark = sk.expertise ? "●" : sk.prof ? "◐" : sk.half ? "◔" : "○";
       row.createSpan({ cls: `onednd-cc-skill-dot${sk.expertise || sk.prof ? " is-prof" : ""}`, text: mark });
       const ab = atlasText(sk.ability) || COMPACT_SKILL_ABILITY[String(sk.name).toLowerCase()] || "";
       row.createSpan({ cls: "onednd-cc-skill-name", text: `${sk.name}${ab ? ` (${ab.charAt(0).toUpperCase()}${ab.slice(1, 3).toLowerCase()})` : ""}` });

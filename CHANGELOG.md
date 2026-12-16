@@ -17,6 +17,8 @@ All notable changes to One DnD Character Sheet. Newest first.
   - The session box (current HP, conditions, concentration), death saves, Heroic Inspiration and used slots stay empty for play, and every field stays editable.
   - Saved as "<Name> - Character Sheet (deloaf).pdf" next to the character note.
 - **Portrait: "From vault..."** next to Browse picks an image already in the vault (works on phones too).
+### Changed
+- **Skill marks: ◐ proficient, ● expertise** (empty ○ = neither), on the sheet and the Atlas card's Skills tab, the same as the deloaf PDF. Half proficiency (Jack of All Trades) on the Atlas card is now ◔. Saving throws still show ● when proficient.
 ### Fixed
 - **Picking a portrait from inside the vault no longer makes a copy of it** in the attachments folder. Newer Obsidian versions stopped telling plugins where a picked file is on disk, so every pick was copied; the plugin now asks Electron for the location the new way, and also recognises the same picture (same name and content) anywhere in the vault.
 - Import matches spell and item notes loosely (case, spaces and punctuation ignored, "Leather" → "Leather Armor"), so "Enlarge/Reduce" finds your "Enlarge-Reduce" note instead of being reported as missing.

@@ -1996,8 +1996,8 @@
   text-align: center;
   color: var(--dnd-dim);
 }
-/* Expertise (double proficiency bonus) skills use a circled-dot glyph
-   (see SkillsTracker.render) - colored with the accent color instead of
+/* Expertise (double proficiency bonus) skills use a full circle, proficient
+   ones a half circle (see SkillsTracker.render) - expertise is colored with the accent color instead of
    the dim gray every other dot uses, so an Expertise skill stands out from
    a plain-proficient one at a glance, not just on close inspection. */
 .dnd-sheet .stat-dot-expertise {
