@@ -12689,6 +12689,12 @@ function gatherDeloafData(app, mainFile) {
   // spells & abilities rows
   const spellRows = [];
   const castingClass = classNames.length === 1 ? classNames[0] : classNames.find((c) => /wizard|cleric|druid|bard|sorcerer|warlock|paladin|ranger|artificer/i.test(c)) || classNames[0] || "";
+  let maxSlot = 0;
+  try {
+    maxSlot = maxSlotLevelOf(computeSpellSlotsForExport(fm, abFm, spellsFm));
+  } catch (e) {
+    maxSlot = 0;
+  }
   const spellFileOf = makeSpellFileResolver(app, mainFile.path);
   const seenSpells = new Set();
   for (const link of spellsFm.spells || []) {
@@ -12723,6 +12729,18 @@ function gatherDeloafData(app, mainFile) {
       source: castingClass,
       prepared: true,
     });
+    // upcast copies at each higher slot level, like the Spells tab's ↑ rows
+    if (sf) {
+      for (const u of spellUpcastLevels(s, sf, maxSlot, spellStats.spellAbilityKey ? spellStats.modValueStr : spellsFm.spellcasting_modifier)) {
+        const last = spellRows[spellRows.length - 1];
+        spellRows.push({
+          ...last,
+          sortLevel: u.level,
+          level: String(u.level),
+          name: [`${sf.basename} (upcast)`, details, u.effect && u.effect !== "\u2013" ? u.effect : ""].filter(Boolean).join(" · "),
+        });
+      }
+    }
   }
   spellRows.sort((a, b) => a.sortLevel - b.sortLevel || a.name.localeCompare(b.name));
 
@@ -17096,11 +17114,21 @@ class OverviewTracker extends MarkdownRenderChild {
     const allSpellEntries = getAllSpellNotes(this.app);
     const knownSpellPages = resolveKnownSpellNotes(this.app, spellsFm.spells, file.path, allSpellEntries);
     const spellsByLevel = {};
+    const upcastByLevel = {};
+    const maxSlot = maxSlotLevelOf(slotInfo);
+    const upMod = spellStats.spellAbilityKey ? spellStats.modValueStr : spellsFm.spellcasting_modifier;
     for (const p of knownSpellPages) {
       const lvl = Number(spellLevelOf(p.fm, p.file)) || 0;
       (spellsByLevel[lvl] = spellsByLevel[lvl] || []).push(p.file.basename);
+      for (const u of spellUpcastLevels(p.fm, p.file, maxSlot, upMod)) {
+        (upcastByLevel[u.level] = upcastByLevel[u.level] || []).push(`${p.file.basename} (upcast)${u.effect && u.effect !== "\u2013" ? ` ${u.effect}` : ""}`);
+      }
     }
-    for (const lvl of Object.keys(spellsByLevel)) spellsByLevel[lvl].sort((a, b) => a.localeCompare(b));
+    // a level's own spells first, then the upcast copies, so a full level
+    // drops upcast lines before real spells
+    for (const lvl of new Set([...Object.keys(spellsByLevel), ...Object.keys(upcastByLevel)])) {
+      spellsByLevel[lvl] = [...(spellsByLevel[lvl] || []).sort((a, b) => a.localeCompare(b)), ...(upcastByLevel[lvl] || []).sort((a, b) => a.localeCompare(b))];
+    }
 
     const abilityField = (key) => String(abFm[`${key}_score`] ?? 10);
     const abilityModField = (key) => abFm[`${key}_mod`] ?? "+0";
@@ -24338,6 +24366,23 @@ function atlasUpcastEffect(baseRaw, upscale, levelsAbove, mod) {
   const flat = base.match(/^(\d+)(\s.*)?$/);
   if (fm && flat) return `${Number(flat[1]) + Number(fm[1]) * levelsAbove}${flat[2] == null ? "" : flat[2]}`;
   return base;
+}
+
+// Upcast copies of a spell, the way the Spells tab lists them: one per
+// higher level the character has slots for, when the note has Upscale
+// text. Returns [{ level, effect }] (effect worked out for that level).
+function spellUpcastLevels(sfm, file, maxSlot, mod) {
+  const lvl = Number(spellLevelOf(sfm, file)) || 0;
+  const upscale = atlasText(sfm && sfm["Upscale"]);
+  if (lvl <= 0 || !upscale || upscale === "..." || !(maxSlot > lvl)) return [];
+  const base = atlasText(sfm["Damage / Effect"]);
+  const out = [];
+  for (let up = lvl + 1; up <= Math.min(9, maxSlot); up++) out.push({ level: up, effect: atlasUpcastEffect(base, upscale, up - lvl, mod) });
+  return out;
+}
+function maxSlotLevelOf(slotInfo) {
+  const lv = Object.entries((slotInfo && slotInfo.byLevel) || {}).filter(([k, v]) => Number(k) > 0 && v && v.total > 0).map(([k]) => Number(k));
+  return lv.length ? Math.max(...lv) : 0;
 }
 
 // Values that mean "nothing here" - those fields are left out of the Atlas card.

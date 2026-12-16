@@ -16,6 +16,7 @@ All notable changes to One DnD Character Sheet. Newest first.
   - Characters with many spells, items or features get the **extended 3-page version** automatically: page 2 holds features (with their text) and inventory, page 3 has 96 spell rows in two columns.
   - The session box (current HP, conditions, concentration), death saves, Heroic Inspiration and used slots stay empty for play, and every field stays editable.
   - Saved as "<Name> - Character Sheet (deloaf).pdf" next to the character note.
+- **PDF exports list upcast spells** like the Spells tab's ↑ rows: a spell with upscale text also appears at each higher level the character has slots for, as "Name (upcast)" with the effect for that level (e.g. Guiding Bolt (upcast) 5d6 Radiant at 2nd level). On the official sheet a full level keeps its own spells and drops upcast lines first.
 - **Portrait: "From vault..."** next to Browse picks an image already in the vault (works on phones too).
 ### Changed
 - **Skill marks: ◐ proficient, ● expertise** (empty ○ = neither), on the sheet and the Atlas card's Skills tab, the same as the deloaf PDF. Half proficiency (Jack of All Trades) on the Atlas card is now ◔. Saving throws still show ● when proficient.
