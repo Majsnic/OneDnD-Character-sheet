@@ -20,6 +20,7 @@ All notable changes to One DnD Character Sheet. Newest first.
 ### Changed
 - **Skill marks: ◐ proficient, ● expertise** (empty ○ = neither), on the sheet and the Atlas card's Skills tab, the same as the deloaf PDF. Half proficiency (Jack of All Trades) on the Atlas card is now ◔. Saving throws still show ● when proficient.
 ### Fixed
+- **Spells no longer show twice when the vault has two notes with the same name** (e.g. your compendium plus another plugin's SRD spell pack). The second copy showed as an extra, often empty row on the Spells tab. Each spell now uses one note: a link with a folder uses that note; otherwise the note in your Spell library folder (Settings), else in the folder that holds most of your spell notes, else the note in this sheet's format. Applies to the Spells tab, combat summary, actions, Atlas card and both PDF exports. Removing a spell also works for links that include a folder.
 - **Picking a portrait from inside the vault no longer makes a copy of it** in the attachments folder. Newer Obsidian versions stopped telling plugins where a picked file is on disk, so every pick was copied; the plugin now asks Electron for the location the new way, and also recognises the same picture (same name and content) anywhere in the vault.
 - Import matches spell and item notes loosely (case, spaces and punctuation ignored, "Leather" → "Leather Armor"), so "Enlarge/Reduce" finds your "Enlarge-Reduce" note instead of being reported as missing.
 - D&D Beyond "custom items" (typed in on the character) are imported as inventory rows.

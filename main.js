@@ -8351,11 +8351,8 @@ async function resyncInventoryEffects(app, mainFile, overrideItems, opts) {
     const spellStats = computeSpellcastingStats(mainFm, abilitiesFm);
     const spellsFile = await ensureSpellsSubFile(app, mainFile);
     const spellsFm = (app.metadataCache.getFileCache(spellsFile) || {}).frontmatter || {};
-    const knownPaths = (spellsFm.spells || []).map((l) => String(l).replace(/^\[\[|\]\]$/g, ""));
-    const knownCantrips = getAllSpellNotes(app).filter(
-      (p) =>
-        (knownPaths.includes(p.file.path) || knownPaths.includes(p.file.basename)) &&
-        Number(spellLevelOf(p.fm, p.file) ?? -1) === 0
+    const knownCantrips = resolveKnownSpellNotes(app, spellsFm.spells, mainFile.path).filter(
+      (p) => Number(spellLevelOf(p.fm, p.file) ?? -1) === 0
     );
     for (const p of knownCantrips) {
       const dmgSplit = damageRollSplit(String(p.fm["Damage / Effect"] || ""));
@@ -10234,10 +10231,7 @@ class ActionsTracker extends MarkdownRenderChild {
       const spellsFile = await ensureSpellsSubFile(this.app, this.mainFile);
       const spellsCache = this.app.metadataCache.getFileCache(spellsFile);
       const spellsFm = (spellsCache && spellsCache.frontmatter) || {};
-      const knownPaths = (spellsFm.spells || []).map((l) => String(l).replace(/^\[\[|\]\]$/g, ""));
-      const knownPages = getAllSpellNotes(this.app).filter(
-        (p) => knownPaths.includes(p.file.path) || knownPaths.includes(p.file.basename)
-      );
+      const knownPages = resolveKnownSpellNotes(this.app, spellsFm.spells, this.mainFile.path);
       for (const p of knownPages) {
         const time = String(p.fm["Casting Time"] || "").trim().replace(/\*$/, "").trim();
         if (/^bonus action$/i.test(time)) spellsByGroup["Bonus Action"].push(p);
@@ -11044,8 +11038,8 @@ class SpellsTracker extends MarkdownRenderChild {
       });
     }
     const datalistEl = formEl.createEl("datalist", { attr: { id: "spell-datalist-plugin" } });
-    for (const sp of allSpellEntries) {
-      datalistEl.createEl("option", { attr: { value: sp.file.basename } });
+    for (const name of new Set(allSpellEntries.map((sp) => sp.file.basename))) {
+      datalistEl.createEl("option", { attr: { value: name } });
     }
     addSpellBtnEl.onclick = async () => {
       const typed = (spellInputEl.value || "").trim();
@@ -11189,11 +11183,7 @@ class SpellsTracker extends MarkdownRenderChild {
     };
 
     // ---- Spell list, grouped by level, with upcast rows ----
-    const spellPaths = (spellFm.spells || []).map((l) => ((l && l.path) ? l.path : l));
-    const normalizedPaths = spellPaths.map((p) => String(p).replace(/^\[\[|\]\]$/g, ""));
-    const pages = allSpellEntries.filter(
-      (p) => normalizedPaths.includes(p.file.path) || normalizedPaths.includes(p.file.basename)
-    );
+    const pages = resolveKnownSpellNotes(this.app, spellFm.spells, this.mainFile.path, allSpellEntries);
     const allSlotLevelKeys = [...new Set([...Object.keys(combinedTable), ...Object.keys(pactTable)])].filter(
       (k) => (combinedTable[k] || pactTable[k] || 0) > 0
     );
@@ -11309,7 +11299,7 @@ class SpellsTracker extends MarkdownRenderChild {
           rm.onclick = async () => {
             let resultFm;
             await this.app.fileManager.processFrontMatter(this.subFile, (fm) => {
-              fm.spells = (fm.spells || []).filter((s) => s !== `[[${p.file.basename}]]`);
+              fm.spells = (fm.spells || []).filter((s) => spellLinkTarget(s).split("/").pop().toLowerCase() !== p.file.basename.toLowerCase());
               resultFm = fm;
             });
             await this.render(resultFm);
@@ -12699,10 +12689,16 @@ function gatherDeloafData(app, mainFile) {
   // spells & abilities rows
   const spellRows = [];
   const castingClass = classNames.length === 1 ? classNames[0] : classNames.find((c) => /wizard|cleric|druid|bard|sorcerer|warlock|paladin|ranger|artificer/i.test(c)) || classNames[0] || "";
+  const spellFileOf = makeSpellFileResolver(app, mainFile.path);
+  const seenSpells = new Set();
   for (const link of spellsFm.spells || []) {
     const target = atlasLinkTarget(link);
     if (!target) continue;
-    const sf = app.metadataCache.getFirstLinkpathDest(target, mainFile.path);
+    const sf = spellFileOf(target);
+    if (sf) {
+      if (seenSpells.has(sf.path)) continue;
+      seenSpells.add(sf.path);
+    }
     const s = fmOf(sf);
     // no note in the vault: name only, level left blank, listed last
     const lvl = sf ? Math.max(0, Math.min(9, Number(spellLevelOf(s, sf)) || 0)) : 50;
@@ -13374,6 +13370,109 @@ function getAllSpellNotes(app) {
     if (hasSpellTag(tags)) results.push({ file: f, fm: cache.frontmatter || {} });
   }
   return results;
+}
+
+// A character's spell links -> one spell note each. A vault can hold the
+// same spell twice (e.g. a compendium plus a second SRD pack from another
+// plugin); matching every note by name showed both, the second often as an
+// empty row because it uses other property names. When a name has several
+// notes, the first rule that decides wins:
+//   1. a link with a folder in it -> that exact note;
+//   2. the note inside the Spell library folder set in Settings;
+//   3. the note inside the folder that holds most of the vault's spell notes
+//      (more than half of them);
+//   4. a note in this sheet's own format ("Casting Time", "Range / Area"...);
+//   5. Obsidian's own pick (the note clicking the link opens), else the
+//      shortest path.
+// Returns [{ file, fm }] in link order, each note once.
+function spellLinkTarget(link) {
+  const raw = link && typeof link === "object" && link.path ? link.path : link;
+  return String(raw == null ? "" : raw).trim().replace(/^!?\[\[|\]\]$/g, "").split("|")[0].split("#")[0].trim().replace(/\.md$/i, "");
+}
+function makeSpellNoteResolver(app, sourcePath, allSpellEntries) {
+  const all = allSpellEntries || getAllSpellNotes(app);
+  const byName = new Map();
+  for (const p of all) {
+    const k = p.file.basename.toLowerCase();
+    if (!byName.has(k)) byName.set(k, []);
+    byName.get(k).push(p);
+  }
+  let preferredFolders = null;
+  const folders = () => {
+    if (preferredFolders) return preferredFolders;
+    const plugin = app.plugins && app.plugins.plugins && app.plugins.plugins["onednd-character-sheet"];
+    const setFolder = String((plugin && plugin.settings && plugin.settings.spellLibraryFolder) || "").trim().replace(/^\/+|\/+$/g, "");
+    // the guessed folder counts only when it clearly is the library
+    // (more than half of all spell notes), not on a tie between packs
+    let guessed = guessLibraryFolder(all.map((p) => p.file.path), "spell");
+    if (guessed && all.filter((p) => p.file.path.toLowerCase().startsWith(guessed.toLowerCase() + "/")).length * 2 <= all.length) guessed = "";
+    preferredFolders = [setFolder, guessed].filter(Boolean);
+    return preferredFolders;
+  };
+  const inFolder = (p, folder) => p.file.path.toLowerCase().startsWith(folder.toLowerCase() + "/");
+  const ownFormat = (p) => !!(p.fm && (p.fm["Casting Time"] != null || p.fm["Range / Area"] != null || p.fm["Spell level"] != null));
+  // link -> { file, fm } or null (no #spell note by that name)
+  return (link) => {
+    const target = spellLinkTarget(link);
+    if (!target) return null;
+    let cands = byName.get(target.split("/").pop().toLowerCase()) || [];
+    if (target.includes("/")) {
+      const t = target.toLowerCase();
+      const exact = cands.filter((p) => {
+        const path = p.file.path.toLowerCase().replace(/\.md$/, "");
+        return path === t || path.endsWith("/" + t);
+      });
+      if (exact.length) cands = exact;
+    }
+    if (cands.length > 1) {
+      for (const f of folders()) {
+        const hit = cands.filter((p) => inFolder(p, f));
+        if (hit.length) {
+          cands = hit;
+          break;
+        }
+      }
+    }
+    if (cands.length > 1) {
+      const own = cands.filter(ownFormat);
+      if (own.length) cands = own;
+    }
+    if (cands.length <= 1) return cands[0] || null;
+    let dest = null;
+    try {
+      dest = app.metadataCache.getFirstLinkpathDest(target, sourcePath || "");
+    } catch (e) {
+      dest = null;
+    }
+    return (dest && cands.find((p) => p.file.path === dest.path)) || cands.slice().sort((a, b) => a.file.path.length - b.file.path.length)[0];
+  };
+}
+function resolveKnownSpellNotes(app, links, sourcePath, allSpellEntries) {
+  const resolve = makeSpellNoteResolver(app, sourcePath, allSpellEntries);
+  const out = [];
+  const seen = new Set();
+  for (const link of links || []) {
+    const pick = resolve(link);
+    if (pick && !seen.has(pick.file.path)) {
+      seen.add(pick.file.path);
+      out.push(pick);
+    }
+  }
+  return out;
+}
+// Same pick, as a TFile, for code that walks the links itself; notes
+// without a #spell tag still resolve the way Obsidian links do.
+function makeSpellFileResolver(app, sourcePath) {
+  const resolve = makeSpellNoteResolver(app, sourcePath);
+  return (target) => {
+    const hit = resolve(target);
+    if (hit) return hit.file;
+    try {
+      return app.metadataCache.getFirstLinkpathDest(spellLinkTarget(target), sourcePath || "");
+    } catch (e) {
+      return null;
+    }
+  };
 }
 
 // Every #Item note in the vault, same lookup InventoryTracker.getItemPages()
@@ -16995,11 +17094,7 @@ class OverviewTracker extends MarkdownRenderChild {
     // known spells. Extra spells beyond a level's row count are silently
     // dropped rather than overflowing onto another level's rows.
     const allSpellEntries = getAllSpellNotes(this.app);
-    const spellPaths = (spellsFm.spells || []).map((l) => ((l && l.path) ? l.path : l));
-    const normalizedSpellPaths = spellPaths.map((p) => String(p).replace(/^\[\[|\]\]$/g, "").split("|")[0]);
-    const knownSpellPages = allSpellEntries.filter(
-      (p) => normalizedSpellPaths.includes(p.file.path) || normalizedSpellPaths.includes(p.file.basename)
-    );
+    const knownSpellPages = resolveKnownSpellNotes(this.app, spellsFm.spells, file.path, allSpellEntries);
     const spellsByLevel = {};
     for (const p of knownSpellPages) {
       const lvl = Number(spellLevelOf(p.fm, p.file)) || 0;
@@ -24600,10 +24695,16 @@ function buildAtlasCharacterFrontmatter(app, mainFile, opts) {
   }
   const spellsByLevel = {};
   const spellMod = spellStats.spellAbilityKey ? spellStats.modValueStr : atlasText(spellsFm.spellcasting_modifier);
+  const spellFileOf = makeSpellFileResolver(app, mainFile.path);
+  const seenSpells = new Set();
   for (const link of spellsFm.spells || []) {
     const target = atlasLinkTarget(link);
     if (!target) continue;
-    const spellFile = app.metadataCache.getFirstLinkpathDest(target, mainFile.path);
+    const spellFile = spellFileOf(target);
+    if (spellFile) {
+      if (seenSpells.has(spellFile.path)) continue;
+      seenSpells.add(spellFile.path);
+    }
     const sfm = fmOf(spellFile);
     const lvl = Math.max(0, Math.min(9, Number(spellLevelOf(sfm, spellFile)) || 0));
     const display = spellFile ? spellFile.basename : target.split("/").pop();
@@ -24708,9 +24809,10 @@ async function readAtlasSpellTexts(app, mainFile) {
   try {
     const sf = app.vault.getAbstractFileByPath(companionFilePath(app, mainFile, "Spells"));
     const sfm = (sf instanceof TFile && (app.metadataCache.getFileCache(sf) || {}).frontmatter) || {};
+    const spellFileOf = makeSpellFileResolver(app, mainFile.path);
     for (const link of sfm.spells || []) {
       const target = atlasLinkTarget(link);
-      const file = target ? app.metadataCache.getFirstLinkpathDest(target, mainFile.path) : null;
+      const file = target ? spellFileOf(target) : null;
       if (!(file instanceof TFile) || map.has(file.path)) continue;
       try {
         const raw = await app.vault.cachedRead(file);
