@@ -8355,7 +8355,7 @@ async function resyncInventoryEffects(app, mainFile, overrideItems, opts) {
       (p) => Number(spellLevelOf(p.fm, p.file) ?? -1) === 0
     );
     for (const p of knownCantrips) {
-      const dmgSplit = damageRollSplit(String(p.fm["Damage / Effect"] || ""));
+      const dmgSplit = damageRollSplit(substituteSpellMod(String(p.fm["Damage / Effect"] || ""), spellStats.spellAbilityKey ? spellStats.modValueStr : spellsFm.spellcasting_modifier));
       if (!dmgSplit) continue; // no leading dice notation - a damage-less/utility cantrip
       generatedActions.push({
         name: p.file.basename,
@@ -10838,13 +10838,7 @@ class SpellsTracker extends MarkdownRenderChild {
   }
 
   substituteModifier(text, spellcastingModifier) {
-    const mod = String(spellcastingModifier ?? "").trim();
-    if (!mod) return text;
-    const signed = mod.startsWith("+") || mod.startsWith("-") ? mod : `+${mod}`;
-    return String(text || "").replace(
-      /\+\s*(your\s+)?spellcasting\s+ability\s+modifier/gi,
-      signed
-    );
+    return substituteSpellMod(text, spellcastingModifier);
   }
 
   parseUpscaleDice(str) {
@@ -12723,9 +12717,9 @@ function gatherDeloafData(app, mainFile) {
       name: `${sf ? sf.basename : target.split("/").pop()}${details ? ` · ${details}` : ""}`,
       range: pick("Range / Area", "Range").replace(/\s*\(.*?\)\s*$/, ""),
       atk: hit === "–" ? "" : hit,
-      verbal: comps.some((c) => /^V\b/.test(c)),
-      somatic: comps.some((c) => /^S\b/.test(c)),
-      material: comps.some((c) => /^M\b/.test(c)),
+      verbal: comps.some((c) => /^(V|VERBAL)\b/.test(c)),
+      somatic: comps.some((c) => /^(S|SOMATIC)\b/.test(c)),
+      material: comps.some((c) => /^(M|MATERIAL)\b/.test(c)),
       source: castingClass,
       prepared: true,
     });
@@ -24348,11 +24342,27 @@ const ATLAS_CHARACTER_TEMPLATE = {"format": "atlas-statblock-template", "version
 // ---- Spell lines for the Atlas statblock (same rules as the sheet's Spells tab) ----
 
 // "+ Spellcasting ability modifier" in a spell's effect text becomes the real modifier.
-function atlasSubstMod(text, mod) {
+// "+ your spellcasting ability modifier" in a spell's Damage / Effect ->
+// the character's number. Accepts the usual wordings ("+ your spellcasting
+// modifier", "+ spellcasting ability modifier", "+ spellcasting mod",
+// "plus your spellcasting ability modifier"). Right after a damage die
+// ("3d6 Fire + your spellcasting modifier") the bonus joins the dice
+// ("3d6+5 Fire") so the dice roller rolls it too.
+const SPELL_MOD_PHRASE = "(?:\\+|plus)\\s*(?:your\\s+)?spell\\s*casting\\s+(?:ability\\s+)?mod(?:ifier)?\\b";
+function substituteSpellMod(text, mod) {
   const m = String(mod == null ? "" : mod).trim();
-  if (!m) return String(text || "");
-  const signed = m.startsWith("+") || m.startsWith("-") ? m : `+${m}`;
-  return String(text || "").replace(/\+\s*(your\s+)?spellcasting\s+ability\s+modifier/gi, signed);
+  const str = String(text == null ? "" : text);
+  if (!m) return str;
+  const n = parseInt(m.replace(/\s+/g, ""), 10);
+  if (Number.isNaN(n)) return str;
+  const signed = n < 0 ? String(n) : `+${n}`;
+  const joined = str.replace(new RegExp(`(\\d+d\\d+)((?:\\s+[A-Za-z]+)*?)\\s*${SPELL_MOD_PHRASE}`, "gi"), (all, dice, words) => `${dice}${n === 0 ? "" : signed}${words}`);
+  // a plain number in front ("5 + your spellcasting ability modifier") adds up
+  const summed = joined.replace(new RegExp(`(^|[^\\dd+-])(\\d+)\\s*${SPELL_MOD_PHRASE}`, "gi"), (all, pre, num) => `${pre}${Number(num) + n}`);
+  return summed.replace(new RegExp(`\\s*${SPELL_MOD_PHRASE}`, "gi"), n === 0 ? "" : ` ${signed}`).trim();
+}
+function atlasSubstMod(text, mod) {
+  return substituteSpellMod(text, mod);
 }
 
 // The same upcast maths as SpellsTracker.computeUpcastEffect: "+ 1d6" per slot level, or "+N per slot level above".
