@@ -4505,3 +4505,18 @@
   max-height: 6em;
   overflow-y: auto;
 }
+
+/* Export PDF: which-sheet chooser */
+.dnd-pdf-chooser-modal { width: min(1100px, 94vw); }
+.dnd-pdf-chooser-row { display: flex; gap: 16px; flex-wrap: wrap; }
+.dnd-pdf-chooser-card {
+  flex: 1 1 300px; cursor: pointer; padding: 10px; border-radius: 8px;
+  border: 2px solid var(--background-modifier-border); background: var(--background-secondary);
+  transition: border-color 0.12s, transform 0.12s;
+}
+.dnd-pdf-chooser-card:hover, .dnd-pdf-chooser-card:focus-visible {
+  border-color: var(--interactive-accent); transform: translateY(-2px); outline: none;
+}
+.dnd-pdf-chooser-card img { width: 100%; height: auto; display: block; border-radius: 4px; background: #fff; }
+.dnd-pdf-chooser-title { font-weight: 600; margin-top: 8px; }
+.dnd-pdf-chooser-sub { font-size: var(--font-ui-smaller); color: var(--text-muted); margin-top: 2px; }

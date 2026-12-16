@@ -10,6 +10,12 @@ All notable changes to One DnD Character Sheet. Newest first.
   - **Creatures** (familiars, companions, wild shapes) as statblock notes, and added to the sheet's Creatures tab.
   - Notes go into the Spell / Item / Monster library folders from Settings. When one isn't set, into the folder that already holds most of your spell / item / creature notes (spells into its level subfolders, items into rarity subfolders); a "D&D Beyond" folder only when the vault has none yet. The dialog shows where each group goes. Notes are tagged `DnD-Beyond` (homebrew ones also `Homebrew`) with their book as `source`.
 - **Refresh from D&D Beyond** offers the same notes ("New notes in your vault" group) and links them: new spells, new items, items already on the sheet without a note, and creatures.
+- **Export PDF: choose the sheet.** Export PDF now opens a window with both sheets side by side; click one. Left: the official Wizards of the Coast sheet (as before). Right: the **deloaf character sheet** (sheets.deloaf.ca), filled in from the sheet:
+  - Abilities, saves, skills (half circle = proficient, full circle = expertise, with the bonus they add), training, senses, actions / bonus actions / reactions, spellcasting and slot totals, physicality (grapple DC, carry, jumps), AC, max HP, hit dice, initiative, features, equipment, inventory, attuned items and coins.
+  - **Spells & Abilities** lists every spell by level with casting time, Concentration / Ritual, range, attack or save DC, and the Somatic / Verbal / Material circles; limited-use abilities (Channel Divinity...) follow.
+  - Characters with many spells, items or features get the **extended 3-page version** automatically: page 2 holds features (with their text) and inventory, page 3 has 96 spell rows in two columns.
+  - The session box (current HP, conditions, concentration), death saves, Heroic Inspiration and used slots stay empty for play, and every field stays editable.
+  - Saved as "<Name> - Character Sheet (deloaf).pdf" next to the character note.
 - **Portrait: "From vault..."** next to Browse picks an image already in the vault (works on phones too).
 ### Fixed
 - **Picking a portrait from inside the vault no longer makes a copy of it** in the attachments folder. Newer Obsidian versions stopped telling plugins where a picked file is on disk, so every pick was copied; the plugin now asks Electron for the location the new way, and also recognises the same picture (same name and content) anywhere in the vault.
