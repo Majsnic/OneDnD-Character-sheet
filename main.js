@@ -12961,47 +12961,126 @@ function companionFmForExport(d) {
   return d.spellsFm || {};
 }
 
-// "Which sheet?" - two cards with a preview of each; a click picks one.
+// "Which sheet?" - both sheets are built for this character as soon as the
+// window opens and drawn page by page (Obsidian's own pdf.js), so the player
+// sees their real filled-in character on each side; a click on one side
+// saves that PDF. Without pdf.js (very old Obsidian) the stock pictures
+// show instead.
 class PdfSheetChooserModal extends Modal {
-  constructor(app, info, onPick) {
+  constructor(app, actions) {
     super(app);
-    this.info = info;
-    this.onPick = onPick;
+    this.actions = actions; // { official: () => Promise<built>, deloaf: ..., save: (built) => ... }
+    this.closed = false;
   }
   onOpen() {
     const { contentEl } = this;
     contentEl.empty();
     this.modalEl.addClass("dnd-pdf-chooser-modal");
     contentEl.createEl("h3", { text: "Export PDF - choose a character sheet" });
+    contentEl.createEl("div", { cls: "dnd-pdf-chooser-hint", text: "Both sheets are already filled in with this character. Click the one you want to export." });
     const row = contentEl.createDiv({ cls: "dnd-pdf-chooser-row" });
-    const card = (title, sub, img, key) => {
-      const c = row.createDiv({ cls: "dnd-pdf-chooser-card", attr: { tabindex: "0", role: "button", "aria-label": title } });
-      c.createEl("img", { attr: { src: `data:image/jpeg;base64,${img}`, alt: title } });
-      c.createEl("div", { cls: "dnd-pdf-chooser-title", text: title });
-      c.createEl("div", { cls: "dnd-pdf-chooser-sub", text: sub });
-      const pick = () => {
-        this.close();
-        this.onPick(key);
-      };
-      c.addEventListener("click", pick);
-      c.addEventListener("keydown", (e) => {
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault();
-          pick();
+    this.addCard(row, "official", "Official character sheet", "Wizards of the Coast's 3-page sheet.", PDF_PREVIEW_OFFICIAL_JPG_B64);
+    this.addCard(row, "deloaf", "deloaf character sheet", "By deloaf (sheets.deloaf.ca). The session box, death saves and used slots stay free to fill in; every field stays editable.", PDF_PREVIEW_DELOAF_JPG_B64);
+  }
+  addCard(row, key, title, sub, fallbackJpg) {
+    const card = row.createDiv({ cls: "dnd-pdf-chooser-card is-loading", attr: { tabindex: "0", role: "button", "aria-label": `Export the ${title}` } });
+    const head = card.createDiv({ cls: "dnd-pdf-chooser-head" });
+    const txt = head.createDiv();
+    txt.createEl("div", { cls: "dnd-pdf-chooser-title", text: title });
+    const subEl = txt.createEl("div", { cls: "dnd-pdf-chooser-sub", text: sub });
+    const btn = head.createEl("button", { cls: "mod-cta", text: "Export this one" });
+    const pages = card.createDiv({ cls: "dnd-pdf-chooser-pages" });
+    const status = pages.createDiv({ cls: "dnd-pdf-chooser-status", text: "Filling in the sheet..." });
+    const built = Promise.resolve().then(() => this.actions[key]());
+    let failed = false;
+    built.then(
+      async (b) => {
+        if (b.extended) subEl.setText(`${sub} This character gets the extended 3-page version (many spells, items or features).`);
+        const ok = await this.renderPages(b.pdfBytes, pages).catch((e) => {
+          console.warn("D&D Character Sheet: PDF preview failed", e);
+          return false;
+        });
+        if (this.closed) return;
+        status.remove();
+        if (!ok) {
+          pages.empty();
+          pages.createEl("img", { attr: { src: `data:image/jpeg;base64,${fallbackJpg}`, alt: title } });
         }
-      });
-    };
-    card("Official character sheet", "The classic 3-page Wizards of the Coast sheet (2014 layout). Filled in and locked.", PDF_PREVIEW_OFFICIAL_JPG_B64, "official");
-    card(
-      "deloaf character sheet",
-      this.info.extended
-        ? `Made by deloaf (sheets.deloaf.ca). This character needs the extended 3-page version (${this.info.reason}). Fields stay editable.`
-        : "Made by deloaf (sheets.deloaf.ca). 2 pages; the session box, death saves and slots stay free to fill in.",
-      PDF_PREVIEW_DELOAF_JPG_B64,
-      "deloaf"
+        card.removeClass("is-loading");
+      },
+      (e) => {
+        failed = true;
+        console.error("D&D Character Sheet: PDF export failed", e);
+        status.setText(`Couldn't build this sheet: ${e.message || e}`);
+        card.removeClass("is-loading");
+        card.addClass("is-failed");
+      }
     );
+    const pick = async (ev) => {
+      if (ev) ev.stopPropagation();
+      if (failed) return;
+      let b;
+      try {
+        b = await built;
+      } catch (e) {
+        return;
+      }
+      this.close();
+      this.actions.save(b);
+    };
+    card.addEventListener("click", pick);
+    btn.addEventListener("click", pick);
+    card.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        pick();
+      }
+    });
+  }
+  // Draws every page into the card; false when pdf.js isn't available.
+  async renderPages(bytes, pagesEl) {
+    let pdfjs = null;
+    try {
+      const obsidian = require("obsidian");
+      if (typeof obsidian.loadPdfJs === "function") pdfjs = await obsidian.loadPdfJs();
+    } catch (e) {
+      pdfjs = null;
+    }
+    if (!pdfjs && typeof window !== "undefined") pdfjs = window.pdfjsLib || null;
+    if (!pdfjs || typeof pdfjs.getDocument !== "function") return false;
+    const doc = await pdfjs.getDocument({ data: bytes.slice() }).promise;
+    const cssWidth = Math.max(300, pagesEl.clientWidth - 16);
+    const dpr = Math.min(2.5, (typeof window !== "undefined" && window.devicePixelRatio) || 1);
+    const canvases = [];
+    for (let n = 1; n <= doc.numPages; n++) {
+      if (this.closed) return true;
+      const page = await doc.getPage(n);
+      const base = page.getViewport({ scale: 1 });
+      const viewport = page.getViewport({ scale: (cssWidth * dpr) / base.width });
+      const canvas = createEl("canvas", { cls: "dnd-pdf-chooser-page" });
+      canvas.width = Math.floor(viewport.width);
+      canvas.height = Math.floor(viewport.height);
+      const ctx = canvas.getContext("2d");
+      ctx.fillStyle = "#fff";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      const params = { canvasContext: ctx, viewport };
+      // draw the filled form fields onto the page (not as HTML inputs)
+      if (pdfjs.AnnotationMode) params.annotationMode = pdfjs.AnnotationMode.ENABLE;
+      await page.render(params).promise;
+      canvases.push(canvas);
+    }
+    if (this.closed) return true;
+    pagesEl.empty();
+    for (const c of canvases) pagesEl.appendChild(c);
+    try {
+      doc.destroy();
+    } catch (e) {
+      // ignore
+    }
+    return true;
   }
   onClose() {
+    this.closed = true;
     this.contentEl.empty();
   }
 }
@@ -16768,45 +16847,33 @@ class OverviewTracker extends MarkdownRenderChild {
   // overwriting that same file on a re-export rather than piling up
   // dated copies, same idea as Update Character Sheet always editing the
   // one note in place.
-  // Export PDF: asks which sheet first (official WotC or deloaf), then
-  // builds that one.
+  // Export PDF: opens the chooser, which builds both sheets for this
+  // character and shows them filled in; the one clicked is saved.
   exportCharacterPdf() {
-    let info = { extended: false, reason: "" };
-    try {
-      const d = gatherDeloafData(this.app, this.mainFile);
-      const c = deloafCounts(d);
-      const L = DELOAF_LIMITS.standard;
-      const why = [];
-      if (c.spells > L.spells) why.push(`${c.spells} spells & abilities`);
-      if (c.inventory > L.inventory) why.push(`${c.inventory} items`);
-      if (c.featureRows > L.features) why.push("long feature list");
-      info = { extended: why.length > 0, reason: why.join(", ") };
-    } catch (e) {
-      // the chooser still opens; the deloaf export reports its own error
-    }
-    new PdfSheetChooserModal(this.app, info, (which) => {
-      if (which === "deloaf") this.exportDeloafPdf();
-      else this.exportOfficialPdf();
+    new PdfSheetChooserModal(this.app, {
+      official: () => this.buildOfficialPdf(),
+      deloaf: () => this.buildDeloafPdf(),
+      save: (built) => this.saveExportedPdf(built),
     }).open();
   }
 
-  async exportDeloafPdf() {
+  async buildDeloafPdf() {
     const file = this.mainFile;
-    let pdfBytes, characterName, extended;
-    try {
-      const d = gatherDeloafData(this.app, file);
-      characterName = String(d.A.name || file.basename).trim() || file.basename;
-      extended = deloafNeedsExtended(d);
-      const template = await gunzipBase64ToBinaryString(extended ? DELOAF_TPL_EXTENDED_GZ_B64 : DELOAF_TPL_STANDARD_GZ_B64);
-      pdfBytes = fillDeloafTemplate(template, buildDeloafFieldValues(d, extended));
-    } catch (e) {
-      console.error("D&D Character Sheet: deloaf PDF export failed", e);
-      new Notice(`Couldn't build the PDF: ${e.message || e}`);
-      return;
-    }
+    const d = gatherDeloafData(this.app, file);
+    const characterName = String(d.A.name || file.basename).trim() || file.basename;
+    const extended = deloafNeedsExtended(d);
+    const template = await gunzipBase64ToBinaryString(extended ? DELOAF_TPL_EXTENDED_GZ_B64 : DELOAF_TPL_STANDARD_GZ_B64);
+    const pdfBytes = fillDeloafTemplate(template, buildDeloafFieldValues(d, extended));
+    return { pdfBytes, characterName, fileSuffix: " (deloaf)", label: `deloaf character sheet${extended ? " (extended, 3 pages)" : ""}`, extended };
+  }
+
+  // Saves next to the character note, overwriting an earlier export.
+  async saveExportedPdf(built) {
+    const file = this.mainFile;
+    const { pdfBytes, characterName } = built;
     const safeName = characterName.replace(/[\\/:*?"<>|]/g, "").trim() || "Character";
     const folder = file.parent ? file.parent.path : "";
-    const pdfPath = (folder ? `${folder}/` : "") + `${safeName} - Character Sheet (deloaf).pdf`;
+    const pdfPath = (folder ? `${folder}/` : "") + `${safeName} - Character Sheet${built.fileSuffix || ""}.pdf`;
     const arrayBuffer = pdfBytes.buffer.slice(pdfBytes.byteOffset, pdfBytes.byteOffset + pdfBytes.byteLength);
     try {
       const existingFile = this.app.vault.getAbstractFileByPath(pdfPath);
@@ -16817,7 +16884,7 @@ class OverviewTracker extends MarkdownRenderChild {
       new Notice(`Couldn't save the PDF: ${e.message || e}`);
       return;
     }
-    new Notice(`Exported ${characterName}'s deloaf character sheet${extended ? " (extended, 3 pages)" : ""} to "${pdfPath}".`);
+    new Notice(`Exported ${characterName}'s ${built.label || "character sheet"} to "${pdfPath}".`);
     try {
       if (this.app.openWithDefaultApp) await this.app.openWithDefaultApp(pdfPath);
     } catch (e) {
@@ -16825,7 +16892,7 @@ class OverviewTracker extends MarkdownRenderChild {
     }
   }
 
-  async exportOfficialPdf() {
+  async buildOfficialPdf() {
     const file = this.mainFile;
     const mainCache = this.app.metadataCache.getFileCache(file);
     const fm = (mainCache && mainCache.frontmatter) || {};
@@ -17057,39 +17124,8 @@ class OverviewTracker extends MarkdownRenderChild {
       }
     }
 
-    let pdfBytes;
-    try {
-      pdfBytes = fillCharacterSheetPdfTemplate(CHAR_SHEET_PDF_TEMPLATE_B64, fieldValues, attackOverflowRows);
-    } catch (e) {
-      console.error("D&D Character Sheet: PDF export failed", e);
-      new Notice(`Couldn't build the PDF: ${e.message || e}`);
-      return;
-    }
-
-    const safeName = characterName.replace(/[\\/:*?"<>|]/g, "").trim() || "Character";
-    const folder = file.parent ? file.parent.path : "";
-    const pdfPath = (folder ? `${folder}/` : "") + `${safeName} - Character Sheet.pdf`;
-    const arrayBuffer = pdfBytes.buffer.slice(pdfBytes.byteOffset, pdfBytes.byteOffset + pdfBytes.byteLength);
-
-    try {
-      const existingFile = this.app.vault.getAbstractFileByPath(pdfPath);
-      if (existingFile instanceof TFile) {
-        await this.app.vault.modifyBinary(existingFile, arrayBuffer);
-      } else {
-        await this.app.vault.createBinary(pdfPath, arrayBuffer);
-      }
-    } catch (e) {
-      console.error("D&D Character Sheet: failed to save exported PDF", e);
-      new Notice(`Couldn't save the PDF: ${e.message || e}`);
-      return;
-    }
-
-    new Notice(`Exported ${characterName}'s character sheet to "${pdfPath}".`);
-    try {
-      if (this.app.openWithDefaultApp) await this.app.openWithDefaultApp(pdfPath);
-    } catch (e) {
-      // Non-fatal - the PDF is saved either way, just couldn't auto-open it.
-    }
+    const pdfBytes = fillCharacterSheetPdfTemplate(CHAR_SHEET_PDF_TEMPLATE_B64, fieldValues, attackOverflowRows);
+    return { pdfBytes, characterName, fileSuffix: "", label: "character sheet" };
   }
 
   // Replaces the old "Copy Blank Template" button. Walks the character up
