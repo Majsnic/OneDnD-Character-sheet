@@ -52,6 +52,11 @@ stealth_disadvantage: true
 ```yaml
 ac_bonus: 1                      # Ring / Cloak of Protection: added to AC while equipped (and attuned, if required)
 ac_bonus_no_armor: true          # optional - only while wearing no armor and no shield (Bracers of Defense)
+save_bonus: 1                    # Cloak / Ring of Protection: added to every saving throw while equipped (and attuned, if required)
+set_scores: { con: 19 }          # "your score becomes N" (Amulet of Health; a potion's when it's drunk). Never lowers a score.
+consumable: true                 # used up rather than worn (potions, elixirs, "Potion of..." names are consumable anyway)
+duration: "1 hour"               # a used item's effect: 1 hour or less ends on a Short Rest, longer on a Long Rest
+temp_hp: 10                      # temporary HP when used (Potion of Heroism)
 ```
 
 ## Charges
@@ -116,6 +121,14 @@ The plugin's Inventory tab can link straight to a note that carries this schema 
 - `item_category: Weapon` + `damage_dice` → an Actions row: Hit = ability mod (Str, or the better of Str/Dex if `weapon_properties` includes Finesse, or Dex if the weapon is a ranged weapon) + proficiency bonus (if a Defenses-tab weapon-proficiency entry matches) + `attack_bonus`; Damage = `damage_dice` + the same ability mod + `damage_bonus`.
 - `armor_category` (+ `armor_class_base`/`armor_class_dex_cap`/`armor_class_bonus`) → recomputes AC from whichever equipped body armor gives the best result, plus any equipped Shield's bonus.
 - `ac_bonus` on any other item (Ring/Cloak of Protection, Bracers of Defense with `ac_bonus_no_armor: true`) → added on top of that AC; an `armor_class_bonus` on a non-armor item is read the same way.
+- `save_bonus` (or `saving_throw_bonus`) on any item → added to all six saving throws while it's equipped (and attuned, if it requires attunement), and taken off again when it isn't.
 - `powers` → one Actions row per power, with its uses shown as a checkbox Uses row (charge math derived from `charges_max`/`charges_cost`, or a leading number in `recharge`).
 
 This only works for notes reached through "Link Item" (a real `[[wikilink]]`) — inventory rows added via the manual "Add Inventory" form have no linked note to compute from, so their Equip checkbox is just a plain flag. Attunement is tracked separately on the Inventory tab's "Attunement" page (3 physical slots, enforced).
+
+## Potions and other consumables
+
+A consumable with something the sheet can track (`set_scores`, `ability_bonuses`, `save_bonus`, `ac_bonus`, `temp_hp`) gets a **Drink** (potions) or **Use** button in the inventory. Using one takes one off the row (the row goes at 0) and starts an **Active Effect**, listed on the Conditions tab with an ✕ to end it. Effects of an hour or less (or with no `duration`) end on a Short Rest; every effect ends on a Long Rest. The same potion again replaces the running one. Refresh from D&D Beyond leaves active effects on top.
+
+The SRD's Potions of Giant Strength, Potion of Heroism, Belts of Giant Strength, Amulet of Health, Gauntlets of Ogre Power and Headband of Intellect are recognised by name, so their notes need none of these properties; a property on the note wins.
+

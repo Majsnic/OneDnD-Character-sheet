@@ -3450,7 +3450,7 @@ async function applyStatBonusSideEffect(app, mainFile, defOrDefs, featName) {
         const list = fm.saves_list || [];
         const entry = list.find((s) => s && String(s.ability || "").toUpperCase() === String(def.targetAbility || "").toUpperCase());
         if (entry) {
-          const total = abilityMod(entry.ability) + (entry.prof ? profBonus : 0) + bonusAmount;
+          const total = abilityMod(entry.ability) + (entry.prof ? profBonus : 0) + bonusAmount + recordedSaveBonus(fm);
           entry.mod = total >= 0 ? `+${total}` : `${total}`;
           fm.saves_list = list;
         }
@@ -3631,6 +3631,131 @@ function itemAbilityBonuses(fm) {
   }
   return out;
 }
+// ---- Item effects: "your score becomes N" and temporary (used) items ----
+// The SRD's well-known items, recognised by name so notes written before
+// these properties existed (the example vault, older imports) work without
+// any edit. A property on the note itself always wins.
+const ITEM_EFFECT_TABLE = (() => {
+  const t = {};
+  const giants = { hill: 21, frost: 23, stone: 23, fire: 25, cloud: 27, storm: 29 };
+  for (const [g, n] of Object.entries(giants)) {
+    t[`potion of ${g} giant strength`] = { set_scores: { str: n }, duration: "1 hour" };
+    t[`potion of giant strength ${g}`] = t[`potion of ${g} giant strength`];
+    t[`belt of ${g} giant strength`] = { set_scores: { str: n } };
+    t[`belt of giant strength ${g}`] = t[`belt of ${g} giant strength`];
+  }
+  t["amulet of health"] = { set_scores: { con: 19 } };
+  t["gauntlets of ogre power"] = { set_scores: { str: 19 } };
+  t["headband of intellect"] = { set_scores: { int: 19 } };
+  t["potion of heroism"] = { temp_hp: 10, duration: "1 hour" };
+  return t;
+})();
+function itemEffectKey(name) {
+  return String(name || "").toLowerCase().replace(/\.md$/, "").replace(/[()\[\],]/g, " ").replace(/\s+/g, " ").trim();
+}
+// { str: 23 } from `set_scores` / `ability_scores_set` on the note, else the
+// table by name.
+function itemSetScores(fm, name) {
+  const raw = fm && (fm.set_scores ?? fm.ability_scores_set ?? fm.set_ability_scores);
+  const out = {};
+  if (raw && typeof raw === "object") {
+    for (const [k, v] of Object.entries(raw)) {
+      const key = abilityKeyOf(k);
+      const n = Number(v);
+      if (key && n) out[key] = n;
+    }
+    return out;
+  }
+  const row = ITEM_EFFECT_TABLE[itemEffectKey(name)];
+  return row && row.set_scores ? { ...row.set_scores } : out;
+}
+// What using a consumable does, or null when it does nothing the sheet can
+// track: { set_scores, ability_bonuses, save_bonus, ac_bonus, temp_hp, duration }.
+function itemUseEffect(fm, name) {
+  fm = fm || {};
+  const row = ITEM_EFFECT_TABLE[itemEffectKey(name)] || {};
+  const eff = {
+    set_scores: itemSetScores(fm, name),
+    ability_bonuses: itemAbilityBonuses(fm),
+    save_bonus: itemSaveBonus(fm),
+    ac_bonus: parseSignedNumber(fm.ac_bonus != null ? fm.ac_bonus : fm.armor_class_bonus) || 0,
+    temp_hp: Number(fm.temp_hp ?? fm.temporary_hp ?? row.temp_hp) || 0,
+    duration: String(fm.duration ?? fm.effect_duration ?? row.duration ?? "").trim(),
+  };
+  const any = Object.keys(eff.set_scores).length || Object.keys(eff.ability_bonuses).length || eff.save_bonus || eff.ac_bonus || eff.temp_hp;
+  return any ? eff : null;
+}
+// Used up rather than worn: potions, elixirs, anything marked consumable or
+// with a duration.
+function itemIsConsumable(fm, name) {
+  fm = fm || {};
+  if (fm.consumable === true || String(fm.consumable).toLowerCase() === "true") return true;
+  if (fm.duration || fm.effect_duration) return true;
+  const cat = String(fm.item_category || fm.category || fm.type || "").toLowerCase();
+  if (/potion|elixir|consumable/.test(cat)) return true;
+  if (/^(potion|elixir|philter|oil) of\b/i.test(String(name || "").trim())) return true;
+  return !!(ITEM_EFFECT_TABLE[itemEffectKey(name)] || {}).duration;
+}
+// Short-rest end: effects lasting an hour or less (or with no duration
+// written) end on a Short Rest; every effect ends on a Long Rest.
+function effectEndsOnShortRest(eff) {
+  const d = String((eff && eff.duration) || "").toLowerCase();
+  if (!d) return true;
+  const m = /(\d+)\s*(minute|min|hour|hr|round|day)/.exec(d);
+  if (!m) return !/day|hours|8 hours|24/.test(d);
+  const n = Number(m[1]);
+  const unit = m[2];
+  if (unit.startsWith("round") || unit.startsWith("min")) return true;
+  if (unit.startsWith("h")) return n <= 1;
+  return false;
+}
+function effectSummary(eff) {
+  const parts = [];
+  for (const [k, v] of Object.entries(eff.set_scores || {})) parts.push(`${k.toUpperCase()} ${v}`);
+  for (const [k, v] of Object.entries(eff.ability_bonuses || {})) parts.push(`${k.toUpperCase()} ${v > 0 ? "+" : ""}${v}`);
+  if (eff.save_bonus) parts.push(`saves ${eff.save_bonus > 0 ? "+" : ""}${eff.save_bonus}`);
+  if (eff.ac_bonus) parts.push(`AC ${eff.ac_bonus > 0 ? "+" : ""}${eff.ac_bonus}`);
+  if (eff.temp_hp) parts.push(`${eff.temp_hp} temp HP`);
+  return parts.join(", ");
+}
+
+// An item note's bonus to every saving throw (Cloak / Ring of Protection:
+// `save_bonus: 1`; `saving_throw_bonus` is read the same way). Recorded per
+// item in `ability_bonus_sources` as `save`, next to its ability bonuses, so
+// equipping / unequipping (and attuning) adds it to or takes it off all six
+// saves exactly once.
+function itemSaveBonus(fm) {
+  if (!fm) return 0;
+  return parseSignedNumber(fm.save_bonus != null ? fm.save_bonus : fm.saving_throw_bonus) || 0;
+}
+// What the recorded sources add to every save right now - for code that
+// works a save out from scratch (ability mod + proficiency), so the item
+// bonus isn't lost there.
+function recordedSaveBonus(abFm) {
+  let n = 0;
+  for (const v of Object.values((abFm && abFm.ability_bonus_sources) || {})) n += Number(v && v.save) || 0;
+  return n;
+}
+// What active effects (a drunk potion) add right now: to an ability score,
+// and so to that ability's modifier. D&D Beyond doesn't know about them, so
+// Refresh compares and writes without them and keeps them on top.
+function effectScoreBonus(abFm, key) {
+  let n = 0;
+  for (const [src, v] of Object.entries((abFm && abFm.ability_bonus_sources) || {})) if (src.startsWith("effect:")) n += Number(v && v[key]) || 0;
+  return n;
+}
+function effectModShift(abFm, key) {
+  const b = effectScoreBonus(abFm, key);
+  if (!b) return 0;
+  const score = Number(abFm && abFm[`${key}_score`]) || 10;
+  return abilityModFromScore(score) - abilityModFromScore(score - b);
+}
+function shiftAllSaves(fm, delta) {
+  if (!delta || !Array.isArray(fm.saves_list)) return;
+  for (const sv of fm.saves_list) if (sv) sv.mod = signedText(parseSignedNumber(sv.mod) + delta);
+  fm.saves_list = fm.saves_list;
+}
+const BONUS_SOURCE_KEYS = [...ABILITY_KEYS_LOWER, "save"];
 // Moves one ability score by `delta` in an Abilities frontmatter object, and
 // everything derived from its modifier by the change in modifier.
 function shiftAbilityScore(fm, key, delta) {
@@ -3674,11 +3799,46 @@ function shiftAbilityScore(fm, key, delta) {
 // ("item:" or "feature:") in line with `desired` ({ sourceKey: { str: 2 } }).
 // Writes only when something differs; returns the written frontmatter, or
 // null when nothing changed.
-async function syncAbilityBonusSources(app, mainFile, scope, desired, extraMutate) {
+// A source may also carry `set: { str: 23 }` ("your score becomes 23"): its
+// bonus is worked out from the score without this source - only what's
+// needed to reach 23, nothing when the score is already that high - and
+// recorded like any other, so taking it away gives back the exact amount.
+// The base is the score without any bonus of this scope (they're all being
+// re-worked here) plus this scope's plain bonuses; when two sources set the
+// same score, the higher one counts once.
+function resolveSetBonuses(desired, fm, scope) {
+  const applied = (fm && fm.ability_bonus_sources) || {};
+  const out = {};
+  const sets = [];
+  for (const [k, entry] of Object.entries(desired || {})) {
+    const e = entry ? { ...entry } : entry;
+    if (e && e.set) {
+      sets.push([k, e.set]);
+      delete e.set;
+    }
+    out[k] = e;
+  }
+  if (!sets.length) return out;
+  for (const a of ABILITY_KEYS_LOWER) {
+    const wanted = sets.filter(([, set]) => Number(set[a]) > 0);
+    if (!wanted.length) continue;
+    let scopeApplied = 0;
+    for (const [k, v] of Object.entries(applied)) if (!scope || k.startsWith(scope)) scopeApplied += Number(v && v[a]) || 0;
+    let plain = 0;
+    for (const e of Object.values(out)) plain += Number(e && e[a]) || 0;
+    const base = (Number(fm && fm[`${a}_score`]) || 10) - scopeApplied + plain;
+    const [bestKey, bestSet] = wanted.reduce((best, cur) => (Number(cur[1][a]) > Number(best[1][a]) ? cur : best));
+    const need = Math.max(0, Number(bestSet[a]) - base);
+    if (need) out[bestKey] = { ...(out[bestKey] || {}), [a]: (Number(out[bestKey] && out[bestKey][a]) || 0) + need };
+  }
+  return out;
+}
+async function syncAbilityBonusSources(app, mainFile, scope, desiredIn, extraMutate) {
   const abFile = await ensureAbilitiesSubFile(app, mainFile);
+  let desired = desiredIn;
   const clean = (m) => {
     const o = {};
-    for (const k of ABILITY_KEYS_LOWER) if (m && Number(m[k])) o[k] = Number(m[k]);
+    for (const k of BONUS_SOURCE_KEYS) if (m && Number(m[k])) o[k] = Number(m[k]);
     return o;
   };
   const differs = (fm) => {
@@ -3686,20 +3846,23 @@ async function syncAbilityBonusSources(app, mainFile, scope, desired, extraMutat
     const keys = new Set([...Object.keys(applied).filter((k) => k.startsWith(scope)), ...Object.keys(desired)]);
     for (const k of keys) {
       const want = clean(desired[k]), have = clean(applied[k]);
-      for (const a of ABILITY_KEYS_LOWER) if ((want[a] || 0) !== (have[a] || 0)) return true;
+      for (const a of BONUS_SOURCE_KEYS) if ((want[a] || 0) !== (have[a] || 0)) return true;
     }
     return false;
   };
   const cached = (app.metadataCache.getFileCache(abFile) || {}).frontmatter || {};
+  desired = resolveSetBonuses(desiredIn, cached, scope);
   if (!differs(cached) && !(extraMutate && extraMutate.needed(cached))) return null;
   let result = null;
   await app.fileManager.processFrontMatter(abFile, (fm) => {
     if (extraMutate) extraMutate.run(fm);
+    desired = resolveSetBonuses(desiredIn, fm, scope);
     const applied = { ...(fm.ability_bonus_sources || {}) };
     const keys = new Set([...Object.keys(applied).filter((k) => k.startsWith(scope)), ...Object.keys(desired)]);
     for (const k of keys) {
       const want = clean(desired[k]), have = clean(applied[k]);
       for (const a of ABILITY_KEYS_LOWER) shiftAbilityScore(fm, a, (want[a] || 0) - (have[a] || 0));
+      shiftAllSaves(fm, (want.save || 0) - (have.save || 0));
       if (Object.keys(want).length) applied[k] = want;
       else delete applied[k];
     }
@@ -5785,6 +5948,24 @@ class ConditionsTracker extends MarkdownRenderChild {
       });
     }
 
+    // ---- Active effects (used potions...) ----
+    const effects = Array.isArray(fm.active_effects) ? fm.active_effects : [];
+    if (effects.length) {
+      el.createEl("div", { cls: "dnd-effects-head", text: "Active Effects" });
+      for (const eff of effects) {
+        const row = el.createEl("div", { cls: "spell-slots-row feature-row dnd-effect-row" });
+        row.createEl("span", { cls: "spell-slots-label", text: eff.name || "Effect" });
+        const what = effectSummary(eff);
+        const ends = effectEndsOnShortRest(eff) ? "ends on a Short or Long Rest" : "ends on a Long Rest";
+        row.createEl("span", { cls: "condition-desc", text: [what, eff.duration, ends].filter(Boolean).join(" · ") });
+        const rm = row.createEl("button", { cls: "action-btn", text: "✕", attr: { title: "End this effect" } });
+        rm.onclick = async () => {
+          await endActiveEffects(this.app, this.mainFile, (e) => e && e.id === eff.id);
+          new Notice(`${eff.name || "Effect"} has ended.`);
+        };
+      }
+    }
+
     // ---- Active conditions list ----
     for (const name of active) {
       const info = CONDITION_INFO[name] || { text: "" };
@@ -6315,6 +6496,10 @@ class HpTracker extends MarkdownRenderChild {
         fm.actions_list = (fm.actions_list || []).map((a) => (a.max ? { ...a, used: 0 } : a));
       });
 
+      // every used item's effect ends on a Long Rest
+      const endedLong = await endActiveEffects(this.app, file, () => true);
+      if (endedLong.length) new Notice(`Ended: ${endedLong.map((e) => e.name).join(", ")}`);
+
       await this.render(resultFm);
     };
 
@@ -6368,6 +6553,10 @@ class HpTracker extends MarkdownRenderChild {
       } catch (e) {
         // Open tabs catch up on their next render.
       }
+
+      // effects of an hour or less (a potion) end on a Short Rest
+      const endedShort = await endActiveEffects(this.app, file, effectEndsOnShortRest);
+      if (endedShort.length) new Notice(`Ended: ${endedShort.map((e) => e.name).join(", ")}`);
 
       await this.render();
     };
@@ -8154,6 +8343,112 @@ function cantripHitText(attackSave, spellStats) {
   return "";
 }
 
+// ---- Active effects: used items (a Potion of Giant Strength) ----
+// Kept on the Conditions companion as `active_effects`; their ability /
+// save bonuses are recorded in ability_bonus_sources as "effect:<id>" (so
+// ending one gives back exactly what it added), their AC bonus is added by
+// resyncInventoryEffects. They end with the ✕ on the Conditions tab, and on
+// rests (see effectEndsOnShortRest).
+const CONDITIONS_DEFAULT = "---\ncssclasses:\n  - dnd-sheet\nconditions_active: []\nexhaustion_level: 0\n---\n";
+function activeEffectsOf(app, mainFile) {
+  try {
+    const f = app.vault.getAbstractFileByPath(companionFilePath(app, mainFile, "Conditions"));
+    const list = f && ((app.metadataCache.getFileCache(f) || {}).frontmatter || {}).active_effects;
+    return Array.isArray(list) ? list : [];
+  } catch (e) {
+    return [];
+  }
+}
+async function syncEffectSources(app, mainFile, effects) {
+  const desired = {};
+  for (const e of effects || []) {
+    if (!e || !e.id) continue;
+    const b = { ...(e.ability_bonuses || {}) };
+    if (Number(e.save_bonus)) b.save = Number(e.save_bonus);
+    if (e.set_scores && Object.keys(e.set_scores).length) b.set = { ...e.set_scores };
+    desired[`effect:${e.id}`] = b;
+  }
+  const r = await syncAbilityBonusSources(app, mainFile, "effect:", desired);
+  if (r) refreshAbilityTrackers(app, mainFile, r);
+  return r;
+}
+// Writes the list, re-syncs bonuses / AC, redraws the trackers.
+async function setActiveEffects(app, mainFile, mutate) {
+  const condFile = await ensureCharacterFile(app, mainFile, "Conditions", CONDITIONS_DEFAULT);
+  let condFm = null;
+  let before = [];
+  await app.fileManager.processFrontMatter(condFile, (fm) => {
+    before = Array.isArray(fm.active_effects) ? fm.active_effects.slice() : [];
+    const next = mutate(before.slice());
+    if (next.length) fm.active_effects = next;
+    else delete fm.active_effects;
+    condFm = fm;
+  });
+  const after = (condFm && condFm.active_effects) || [];
+  await syncEffectSources(app, mainFile, after);
+  const acTouched = [...before, ...after].some((e) => e && Number(e.ac_bonus));
+  if (acTouched) {
+    try {
+      // AC is recomputed there; give it the list just written (the cache
+      // can lag a moment)
+      await resyncInventoryEffects(app, mainFile);
+    } catch (e) {
+      // the sheet catches up on its next render
+    }
+  }
+  app.workspace.trigger("dnd-sheet:conditions-changed", mainFile.path, condFm);
+  return { before, after };
+}
+// Uses one of an inventory row's items: one fewer (the row goes at 0),
+// the effect starts, temporary HP is granted.
+async function useInventoryItem(app, mainFile, invFile, idx, linkedFile, linkedFm) {
+  let item = null;
+  let invFm = null;
+  await app.fileManager.processFrontMatter(invFile, (fm) => {
+    invFm = fm;
+    const list = fm.inventory_list || [];
+    item = list[idx] ? { ...list[idx] } : null;
+    if (!item) return;
+    const qty = Number(item.qty);
+    if (Number.isFinite(qty) && qty > 1) list[idx].qty = qty - 1;
+    else list.splice(idx, 1);
+    fm.inventory_list = list;
+  });
+  if (!item) return null;
+  const name = (linkedFile && linkedFile.basename) || item.name;
+  const eff = itemUseEffect(linkedFm, name);
+  if (!eff) return { item, eff: null, invFm };
+  const entry = {
+    id: genId(),
+    name: item.name || name,
+    item_link: item.item_link || "",
+    ...eff,
+    started: new Date().toISOString(),
+  };
+  // the same potion again replaces the running one (they don't stack)
+  await setActiveEffects(app, mainFile, (list) => [...list.filter((e) => itemEffectKey(e && e.name) !== itemEffectKey(entry.name)), entry]);
+  if (eff.temp_hp) {
+    let mainFm = null;
+    await app.fileManager.processFrontMatter(mainFile, (fm) => {
+      // temporary HP don't add up: keep the higher
+      fm.temp_hp = Math.max(Number(fm.temp_hp) || 0, eff.temp_hp);
+      mainFm = fm;
+    });
+    app.workspace.trigger("dnd-sheet:main-file-changed", mainFile.path, mainFm);
+  }
+  return { item, eff: entry, invFm };
+}
+async function endActiveEffects(app, mainFile, which) {
+  const cur = activeEffectsOf(app, mainFile);
+  if (!cur.length) return [];
+  let ended = [];
+  await setActiveEffects(app, mainFile, (list) => {
+    ended = list.filter((e) => which(e));
+    return list.filter((e) => !which(e));
+  });
+  return ended;
+}
+
 // `overrideItems`, when passed, is used verbatim instead of re-reading the
 // Inventory file's frontmatter from metadataCache. This matters right
 // after this same code just wrote to that file (e.g. the Equip checkbox
@@ -8193,6 +8488,12 @@ async function resyncInventoryEffects(app, mainFile, overrideItems, opts) {
       const ifm = (f && (app.metadataCache.getFileCache(f) || {}).frontmatter) || {};
       if (ifm.requires_attunement && !item.attuned) continue;
       const b = itemAbilityBonuses(ifm);
+      const saveBonus = itemSaveBonus(ifm);
+      if (saveBonus) b.save = saveBonus;
+      // Amulet of Health, Gauntlets of Ogre Power: "your score becomes N"
+      // (a consumable's set_scores only count once it's used - see Use)
+      const setScores = itemIsConsumable(ifm, item.name || (f && f.basename)) ? {} : itemSetScores(ifm, (f && f.basename) || item.name);
+      if (Object.keys(setScores).length) b.set = setScores;
       if (Object.keys(b).length) desiredItemBonuses[`item:${item.id || item.item_link}`] = b;
     }
     syncedAbFm = await syncAbilityBonusSources(app, mainFile, "item:", desiredItemBonuses);
@@ -8437,6 +8738,8 @@ async function resyncInventoryEffects(app, mainFile, overrideItems, opts) {
     defense: hasDefenseFightingStyle(featuresFm.limited_uses),
   });
   const wearingArmorOrShield = equippedArmorFms.length > 0;
+  // + used items still in effect (see the Conditions tab's Active Effects)
+  for (const eff of activeEffectsOf(app, mainFile)) if (eff && Number(eff.ac_bonus)) itemAcBonuses.push({ bonus: Number(eff.ac_bonus), noArmor: false });
   const itemAcBonus = itemAcBonuses.reduce((sum, b) => sum + (b.noArmor && wearingArmorOrShield ? 0 : b.bonus), 0);
   await app.fileManager.processFrontMatter(mainFile, (fm) => {
     fm.armor_class = (newAC != null ? newAC : unarmoredBase) + itemAcBonus;
@@ -9030,6 +9333,25 @@ class InventoryTracker extends MarkdownRenderChild {
     // (e.g. from before a note lost its recognized fields, or old data)
     // still gets a checkbox so it can be unticked. ----
     const equipCell = row.createEl("span", { cls: "action-stat inventory-equip-cell" });
+    // ---- Use / Drink: a potion or other consumable whose effect the sheet
+    // can track (a Potion of Giant Strength: STR 23 until it ends) ----
+    if (!opts.isParty) {
+      const { idx, linkedFile, linkedFm } = entry;
+      const useName = (linkedFile && linkedFile.basename) || item.name;
+      if (!item.equipped && itemIsConsumable(linkedFm, useName) && itemUseEffect(linkedFm, useName)) {
+        const isPotion = /potion|elixir|philter/i.test(`${useName} ${(linkedFm && linkedFm.item_category) || ""}`);
+        const useBtn = equipCell.createEl("button", { cls: "action-btn inventory-use-btn", text: isPotion ? "Drink" : "Use" });
+        useBtn.title = `${isPotion ? "Drink" : "Use"} one: ${effectSummary(itemUseEffect(linkedFm, useName))}`;
+        useBtn.onclick = async (ev) => {
+          ev.stopPropagation();
+          useBtn.disabled = true;
+          const res = await useInventoryItem(this.app, this.mainFile, opts.targetFile, idx, linkedFile, linkedFm);
+          if (res && res.eff) new Notice(`${res.eff.name}: ${effectSummary(res.eff)}${res.eff.duration ? ` for ${res.eff.duration}` : ""}. End it on the Conditions tab, or it ends on a rest.`);
+          await this.afterWrite((res && res.invFm) || undefined, false);
+        };
+        return;
+      }
+    }
     if (!opts.isParty) {
       const { idx, linkedFile, linkedFm } = entry;
       const canEquip = !!(item.item_link && linkedFile && itemNoteHasEquipEffect(linkedFm));
@@ -11566,6 +11888,64 @@ async function fetchDdbCharacterData(id) {
   return char;
 }
 
+// D&D Beyond's skill totals, worked out the way its sheet does: ability
+// modifier + proficiency (x2 for expertise, half for Jack of All Trades /
+// Remarkable Athlete style "half-proficiency") + every flat bonus to that
+// skill, to all ability checks or to that ability's checks (Stone of Good
+// Luck, Gloves of Thievery...). Item bonuses count only while the item is
+// equipped, and attuned if it needs attunement - like on D&D Beyond.
+// Returns { skills: [...], passiveBonus: { perception, investigation, insight } }.
+const DDB_ABILITY_WORD = { str: "strength", dex: "dexterity", con: "constitution", int: "intelligence", wis: "wisdom", cha: "charisma" };
+function ddbActiveModifiers(char) {
+  const m = (char && char.modifiers) || {};
+  const state = new Map();
+  for (const row of (char && char.inventory) || []) {
+    const d = row && row.definition;
+    if (!d || d.id == null) continue;
+    const active = !!row.equipped && (!d.canAttune || !!row.isAttuned);
+    // the same item twice: active if any copy is
+    state.set(d.id, (state.get(d.id) || false) || active);
+  }
+  const items = (m.item || []).filter((x) => !x || x.componentId == null || !state.has(x.componentId) || state.get(x.componentId));
+  return [...(m.class || []), ...(m.race || []), ...(m.background || []), ...(m.feat || []), ...items];
+}
+function ddbModNumber(m) {
+  if (!m || m.dice || m.die) return 0;
+  const v = m.value != null ? m.value : m.fixedValue;
+  return Number(v) || 0;
+}
+function ddbSkillTotals(char, rawStats, pb) {
+  const mods = ddbActiveModifiers(char);
+  const skills = DDB_SKILL_DEFS.map((skill) => {
+    const word = DDB_ABILITY_WORD[skill.stat];
+    const applies = (sub) => sub === skill.key || sub === "ability-checks" || sub === `${word}-ability-checks`;
+    const expertise = mods.some((m) => m.type === "expertise" && m.subType === skill.key);
+    const prof = expertise || mods.some((m) => m.type === "proficiency" && m.subType === skill.key);
+    let profPart = prof ? pb * (expertise ? 2 : 1) : 0;
+    if (!prof) {
+      if (mods.some((m) => m.type === "half-proficiency-round-up" && applies(m.subType))) profPart = Math.ceil(pb / 2);
+      else if (mods.some((m) => m.type === "half-proficiency" && applies(m.subType))) profPart = Math.floor(pb / 2);
+    }
+    const bonus = mods.filter((m) => m.type === "bonus" && applies(m.subType)).reduce((n, m) => n + ddbModNumber(m), 0);
+    const total = abilityModFromScore(rawStats[skill.stat]) + profPart + bonus;
+    const out = { ability: skill.stat.toUpperCase(), name: skill.name, mod: formatSigned(total), prof, expertise };
+    // Advantage / Disadvantage on this skill (D&D Beyond's green A / red D)
+    for (const kind of ["advantage", "disadvantage"]) {
+      const ms = mods.filter((m) => m.type === kind && m.subType === skill.key);
+      if (!ms.length) continue;
+      out[kind] = true;
+      const note = [...new Set(ms.map((m) => String(m.restriction || "").trim()).filter(Boolean))].join("; ");
+      if (note) out[`${kind}_note`] = note;
+    }
+    return out;
+  });
+  const passiveBonus = {};
+  for (const k of ["perception", "investigation", "insight"]) {
+    passiveBonus[k] = mods.filter((m) => m.type === "bonus" && m.subType === `passive-${k}`).reduce((n, m) => n + ddbModNumber(m), 0);
+  }
+  return { skills, passiveBonus };
+}
+
 function ddbGetAllModifiers(char) {
   const m = char.modifiers || {};
   return [...(m.class || []), ...(m.race || []), ...(m.background || []), ...(m.feat || []), ...(m.item || [])];
@@ -11593,16 +11973,57 @@ const DDB_STAT_SUBTYPE_TO_ID = {
 // bonusStats from the raw API is typically all-null - real ability-score
 // bonuses (feats, ASIs baked into modifiers, etc.) live in modifiers[*]
 // instead, same discovery the reference plugin's own computeRawStats made.
+// "+1 to an ability of your choice" (an ASI taken as ability increases):
+// D&D Beyond keeps the pick in char.choices, as the choice "2-<modifier
+// id>" whose optionValue names an option labelled "Wisdom Score" etc. in
+// choiceDefinitions. An ASI taken as a feat has no such choice, so its
+// placeholder modifiers add nothing (as on D&D Beyond).
+function ddbChosenAbilityId(char, mod) {
+  const ch = (char && char.choices) || {};
+  const groups = ["race", "class", "background", "item", "feat"].flatMap((g) => (Array.isArray(ch[g]) ? ch[g] : []));
+  const pick = groups.find((c) => c && String(c.id) === `2-${mod.id}` && c.optionValue != null);
+  if (!pick) return null;
+  let label = "";
+  const defs = Array.isArray(ch.choiceDefinitions) ? ch.choiceDefinitions : Object.values(ch.choiceDefinitions || {});
+  for (const d of defs) {
+    const opts = Array.isArray(d && d.options) ? d.options : Object.entries((d && d.options) || {}).map(([id, l]) => ({ id, label: typeof l === "string" ? l : l && l.label }));
+    const o = opts.find((x) => x && String(x.id) === String(pick.optionValue));
+    if (o) {
+      label = String(o.label || "");
+      break;
+    }
+  }
+  const word = (/^(strength|dexterity|constitution|intelligence|wisdom|charisma)/i.exec(label) || [])[1];
+  return word ? DDB_STAT_SUBTYPE_TO_ID[`${word.toLowerCase()}-score`] : null;
+}
+
 function ddbComputeRawStats(char) {
-  const allMods = ddbGetAllModifiers(char);
+  // item modifiers only while the item is equipped (and attuned if needed):
+  // an unequipped Potion of Giant Strength mustn't set STR
+  const allMods = ddbActiveModifiers(char);
   const modifierStatBonuses = allMods
     .filter((m) => m.type === "bonus" && m.subType in DDB_STAT_SUBTYPE_TO_ID && m.value != null)
     .map((m) => ({ id: DDB_STAT_SUBTYPE_TO_ID[m.subType], value: m.value }));
+  for (const m of allMods) {
+    if (!m || m.type !== "bonus" || m.subType !== "choose-an-ability-score") continue;
+    const id = ddbChosenAbilityId(char, m);
+    if (id) modifierStatBonuses.push({ id, value: Number(m.value != null ? m.value : m.fixedValue) || 0 });
+  }
   const bonuses = [...(char.bonusStats || []).filter((s) => s.value != null), ...modifierStatBonuses];
   const ids = { str: 1, dex: 2, con: 3, int: 4, wis: 5, cha: 6 };
   const out = {};
   for (const key of Object.keys(ids)) {
     out[key] = ddbStatValue(char.stats || [], char.overrideStats || [], bonuses, ids[key]);
+    // "Your score becomes N" items (Amulet of Health, Gauntlets of Ogre
+    // Power): the higher of the two, unless the score is overridden
+    const overridden = (char.overrideStats || []).some((s) => s && s.id === ids[key] && s.value != null);
+    if (overridden) continue;
+    for (const m of allMods) {
+      if (m && m.type === "set" && DDB_STAT_SUBTYPE_TO_ID[m.subType] === ids[key]) {
+        const v = Number(m.value != null ? m.value : m.fixedValue);
+        if (v > out[key]) out[key] = v;
+      }
+    }
   }
   return out;
 }
@@ -12154,7 +12575,22 @@ function buildDdbItemNote(def, cfg) {
   } else if (acBonus) {
     fm.push(`ac_bonus: ${acBonus}`);
   }
-  const other = mods.filter((m) => m && m.type === "bonus" && !["magic", "armor-class"].includes(m.subType) && modVal(m));
+  // a bonus to every saving throw (Cloak / Ring of Protection)
+  const saveBonus = mods.filter((m) => m && m.type === "bonus" && m.subType === "saving-throws").reduce((n, m) => n + modVal(m), 0);
+  if (saveBonus) fm.push(`save_bonus: ${saveBonus}`);
+  // "your score becomes N" (Amulet of Health, Potion of Giant Strength)
+  const setScores = {};
+  for (const m of mods) {
+    if (!m || m.type !== "set") continue;
+    const k = (/^(strength|dexterity|constitution|intelligence|wisdom|charisma)-score$/.exec(String(m.subType || "")) || [])[1];
+    if (k) setScores[k.slice(0, 3)] = Number(m.value != null ? m.value : m.fixedValue) || 0;
+  }
+  if (Object.keys(setScores).length) fm.push(`set_scores: {${Object.entries(setScores).map(([k, v]) => `${k}: ${v}`).join(", ")}}`);
+  if (/potion/i.test(String(d.filterType || d.type || d.name || "")) && /hour|minute/i.test(String(d.description || ""))) {
+    const dur = (/for (1 hour|\d+ hours?|\d+ minutes?)/i.exec(String(d.description || "").replace(/<[^>]+>/g, "")) || [])[1];
+    if (dur) fm.push(`duration: "${dur}"`);
+  }
+  const other = mods.filter((m) => m && m.type === "bonus" && !["magic", "armor-class", "saving-throws"].includes(m.subType) && modVal(m));
   if (other.length) {
     fm.push("other_bonuses:");
     for (const m of other) fm.push(`  - { stat: ${ddbYaml(m.friendlySubtypeName || m.subType)}, effect: "${modVal(m) >= 0 ? "+" : ""}${modVal(m)}" }`);
@@ -12405,11 +12841,55 @@ function guessLibraryFolder(paths, kind) {
 
 // Writes a note for each entry; returns { created: [{ entry, file }],
 // failed: [{ entry, error }] } and adds the new notes to the index.
-async function createDdbNotes(app, settings, entries, index, cfg) {
+// A progress box for long D&D Beyond imports / refreshes: stays in the
+// corner (a Notice that doesn't time out), shows the current step and, while
+// notes are written, a bar with "12 / 40". yieldToUi() between steps lets
+// Obsidian repaint, so the window never looks frozen.
+class DdbProgress {
+  constructor(title) {
+    this.notice = new Notice("", 0);
+    const el = this.notice.noticeEl || (this.notice.containerEl && this.notice.containerEl);
+    this.el = el || null;
+    if (this.el) {
+      this.el.empty();
+      this.el.addClass("dnd-ddb-progress");
+      this.el.createEl("div", { cls: "dnd-ddb-progress-title", text: title });
+      this.stepEl = this.el.createEl("div", { cls: "dnd-ddb-progress-step" });
+      const bar = this.el.createEl("div", { cls: "dnd-ddb-progress-bar" });
+      this.fillEl = bar.createEl("div", { cls: "dnd-ddb-progress-fill" });
+      this.barEl = bar;
+    }
+    this.title = title;
+  }
+  // step text; with done/total the bar shows that share, without it the
+  // bar runs as "busy"
+  async step(text, done, total) {
+    if (this.el) {
+      this.stepEl.setText(total ? `${text} (${done} / ${total})` : text);
+      this.barEl.toggleClass("is-busy", !total);
+      this.fillEl.style.width = total ? `${Math.round((100 * done) / total)}%` : "";
+    } else if (this.notice.setMessage) {
+      this.notice.setMessage(`${this.title}\n${total ? `${text} (${done} / ${total})` : text}`);
+    }
+    await yieldToUi();
+  }
+  hide() {
+    this.notice.hide();
+  }
+}
+function yieldToUi() {
+  return new Promise((r) => setTimeout(r, 0));
+}
+
+// progress (optional): a DdbProgress; one step per note
+async function createDdbNotes(app, settings, entries, index, cfg, progress) {
   const folders = ddbNoteFolders(settings, app);
   const created = [];
   const failed = [];
+  let n = 0;
   for (const e of entries) {
+    n++;
+    if (progress) await progress.step(`Writing notes: ${e.name}`, n - 1, entries.length);
     try {
       let file;
       if (e.kind === "spell") {
@@ -12432,6 +12912,7 @@ async function createDdbNotes(app, settings, entries, index, cfg) {
       failed.push({ entry: e, error: (err && err.message) || String(err) });
     }
   }
+  if (progress && entries.length) await progress.step("Writing notes", entries.length, entries.length);
   return { created, failed };
 }
 
@@ -12988,13 +13469,25 @@ class PdfSheetChooserModal extends Modal {
     contentEl.createEl("div", { cls: "dnd-pdf-chooser-hint", text: "Both sheets are already filled in with this character. Click the one you want to export." });
     const row = contentEl.createDiv({ cls: "dnd-pdf-chooser-row" });
     this.addCard(row, "official", "Official character sheet", "Wizards of the Coast's 3-page sheet.", PDF_PREVIEW_OFFICIAL_JPG_B64);
-    this.addCard(row, "deloaf", "deloaf character sheet", "By deloaf (sheets.deloaf.ca). The session box, death saves and used slots stay free to fill in; every field stays editable.", PDF_PREVIEW_DELOAF_JPG_B64);
+    this.addCard(row, "deloaf", "deloaf character sheet", "The session box, death saves and used slots stay free to fill in; every field stays editable.", PDF_PREVIEW_DELOAF_JPG_B64, { text: "Sheet design by deloaf", url: "https://sheets.deloaf.ca" });
   }
-  addCard(row, key, title, sub, fallbackJpg) {
+  addCard(row, key, title, sub, fallbackJpg, credit) {
     const card = row.createDiv({ cls: "dnd-pdf-chooser-card is-loading", attr: { tabindex: "0", role: "button", "aria-label": `Export the ${title}` } });
     const head = card.createDiv({ cls: "dnd-pdf-chooser-head" });
     const txt = head.createDiv();
     txt.createEl("div", { cls: "dnd-pdf-chooser-title", text: title });
+    // the sheet author's credit, with a link to their site (opens in the
+    // browser; doesn't pick the card)
+    if (credit) {
+      const c = txt.createEl("div", { cls: "dnd-pdf-chooser-credit" });
+      c.appendText(`${credit.text} - `);
+      const a = c.createEl("a", { text: credit.url.replace(/^https?:\/\//, ""), href: credit.url, cls: "external-link" });
+      a.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        window.open(credit.url);
+      });
+    }
     const subEl = txt.createEl("div", { cls: "dnd-pdf-chooser-sub", text: sub });
     const btn = head.createEl("button", { cls: "mod-cta", text: "Export this one" });
     const pages = card.createDiv({ cls: "dnd-pdf-chooser-pages" });
@@ -14850,23 +15343,49 @@ class SkillsTracker extends MarkdownRenderChild {
     const cache = this.app.metadataCache.getFileCache(this.subFile);
     const fm = overrideFm || (cache && cache.frontmatter) || {};
     const skills = fm.skills_list || [];
+    const stealthDis = equippedArmorStealthDisadvantage(this.app, this.mainFile);
 
     for (const item of skills) {
       const row = el.createEl("div", { cls: "stat-row" });
-      // Half-filled circle = proficient, full circle = expertise (double
-      // proficiency bonus), empty = neither - the same marks the deloaf
-      // PDF export uses.
-      const dotChar = item.expertise ? "●" : (item.prof ? "◐" : "○");
+      // Drawn in CSS (not a font character, which some fonts render badly):
+      // empty ring = not proficient, filled dot = proficient, filled dot
+      // inside a ring = expertise (double proficiency bonus) - like D&D
+      // Beyond's sheet. Same color for all three.
+      const markCls = item.expertise ? "is-exp" : item.prof ? "is-prof" : "is-none";
       const dotTitle = item.expertise ? "Expertise (double proficiency bonus)" : (item.prof ? "Proficient" : "Not proficient");
-      row.createEl("span", {
-        cls: item.expertise ? "stat-dot stat-dot-expertise" : "stat-dot",
-        text: dotChar,
-        attr: { title: dotTitle },
-      });
+      row.createEl("span", { cls: `stat-dot skill-mark ${markCls}`, attr: { title: dotTitle, "aria-label": dotTitle } });
       row.createEl("span", { cls: "stat-ability", text: item.ability });
       row.createEl("span", { cls: "stat-name", text: item.name });
+      // Advantage / disadvantage on this skill (from D&D Beyond, ticked in
+      // Update Character Sheet, or - Stealth - from equipped armor): a
+      // small A / D badge before the number, like D&D Beyond's sheet.
+      const dis = item.disadvantage || (stealthDis && /^stealth$/i.test(String(item.name)));
+      if (item.advantage && !dis) {
+        row.createEl("span", { cls: "skill-adv-badge is-adv", text: "A", attr: { title: item.advantage_note ? `Advantage: ${item.advantage_note}` : "Advantage" } });
+      } else if (dis && !item.advantage) {
+        const why = item.disadvantage ? item.disadvantage_note : "from your armor";
+        row.createEl("span", { cls: "skill-adv-badge is-dis", text: "D", attr: { title: why ? `Disadvantage: ${why}` : "Disadvantage" } });
+      }
       row.createEl("span", { cls: "stat-value", text: item.mod });
     }
+  }
+}
+
+// Does equipped armor give Disadvantage on Stealth (stealth_disadvantage on
+// its item note)?
+function equippedArmorStealthDisadvantage(app, mainFile) {
+  try {
+    const inv = app.vault.getAbstractFileByPath(companionFilePath(app, mainFile, "Inventory"));
+    const list = (inv && ((app.metadataCache.getFileCache(inv) || {}).frontmatter || {}).inventory_list) || [];
+    return list.some((it) => {
+      if (!it || !it.equipped) return false;
+      const t = atlasLinkTarget(it.item_link);
+      const f = t ? app.metadataCache.getFirstLinkpathDest(t, mainFile.path) : null;
+      const ifm = f ? (app.metadataCache.getFileCache(f) || {}).frontmatter || {} : {};
+      return ifm.stealth_disadvantage === true;
+    });
+  } catch (e) {
+    return false;
   }
 }
 
@@ -15809,6 +16328,7 @@ function buildCharSheetFields(app, leftCol, rightCol, page, isCreate) {
   skillHead.createEl("span");
   skillHead.createEl("span", { cls: "skill-edit-head-label", text: "Prof", attr: { title: "Proficient" } });
   skillHead.createEl("span", { cls: "skill-edit-head-label", text: "Exp", attr: { title: "Expertise (double proficiency bonus)" } });
+  skillHead.createEl("span", { cls: "skill-edit-head-label", text: "Adv", attr: { title: "Advantage on this skill" } });
   skillHead.createEl("span");
   const skills = (page.skills_list && page.skills_list.length) ? page.skills_list : STANDARD_SKILLS;
   const skillRows = skills.map((item) => {
@@ -15832,9 +16352,11 @@ function buildCharSheetFields(app, leftCol, rightCol, page, isCreate) {
     profCb.addEventListener("change", () => {
       if (!profCb.checked && expCb.checked) expCb.checked = false;
     });
+    const advCb = row.createEl("input", { type: "checkbox", attr: { title: item.advantage_note ? `Advantage: ${item.advantage_note}` : "Advantage on this skill" } });
+    advCb.checked = !!item.advantage;
     const modInput = row.createEl("span", { cls: "condition-desc" });
     modInput.textContent = item.mod;
-    return { ability: item.ability, name: item.name, profCb, expCb, modInput, orig: item };
+    return { ability: item.ability, name: item.name, profCb, expCb, advCb, modInput, orig: item };
   });
 
   // ---- Skill proficiency cap ----
@@ -15896,7 +16418,8 @@ function buildCharSheetFields(app, leftCol, rightCol, page, isCreate) {
       return parseInt(calcModifier(row.scoreInput.value), 10) || 0;
     };
     for (const s of saveRows) {
-      const total = abilityMod(s.ability) + (s.profCb.checked ? profBonus : 0);
+      // + Cloak / Ring of Protection and other equipped save bonuses
+      const total = abilityMod(s.ability) + (s.profCb.checked ? profBonus : 0) + recordedSaveBonus(page);
       s.modInput.textContent = total >= 0 ? `+${total}` : `${total}`;
     }
     for (const sk of skillRows) {
@@ -16883,15 +17406,17 @@ class OverviewTracker extends MarkdownRenderChild {
         return;
       }
     }
-    const fetching = new Notice("Fetching the character from D&D Beyond…", 0);
-    let snap;
+    const progress = new DdbProgress("Refresh from D&D Beyond");
+    let snap, changes;
     try {
-      snap = await plugin.importFromDndBeyond(idOrUrl, { snapshotOnly: true });
+      await progress.step("Fetching the character from D&D Beyond…");
+      snap = await plugin.importFromDndBeyond(idOrUrl, { snapshotOnly: true, progress });
+      if (!snap) return;
+      await progress.step("Comparing with your sheet…");
+      changes = await buildDdbRefreshChanges(this.app, file, snap);
     } finally {
-      fetching.hide();
+      progress.hide();
     }
-    if (!snap) return;
-    const changes = await buildDdbRefreshChanges(this.app, file, snap);
     new DdbRefreshModal(this.app, file, snap, changes, async () => {
       await this.render();
     }).open();
@@ -19385,7 +19910,7 @@ class OverviewTracker extends MarkdownRenderChild {
         .map((r) => ({ name: r.nameSelect.value.trim(), range: r.rangeInput.value.trim() }));
       const newSaves = saveRows.map((r) => ({ ability: r.ability, mod: r.modInput.textContent, prof: r.profCb.checked }));
       const newSenses = senseRows.map((r) => ({ name: r.name, value: r.valueSpan ? r.valueSpan.textContent : r.valInput.value }));
-      const newSkills = skillRows.map((r) => ({ ...(r.orig || {}), ability: r.ability, name: r.name, mod: r.modInput.textContent, prof: r.profCb.checked, expertise: r.profCb.checked && r.expCb.checked }));
+      const newSkills = skillRows.map((r) => ({ ...(r.orig || {}), ability: r.ability, name: r.name, mod: r.modInput.textContent, prof: r.profCb.checked, expertise: r.profCb.checked && r.expCb.checked, advantage: !!(r.advCb && r.advCb.checked) }));
 
       const classNamesOut = [classSelect.value];
       // Subclass isn't chosen until level 3 (2024 rules) - if the row is
@@ -20780,6 +21305,7 @@ function buildHomebrewItemNote(data) {
     fm.push(`ac_bonus: ${parseSignedNumber(data.acBonus)}`);
     if (data.acBonusNoArmor) fm.push("ac_bonus_no_armor: true");
   }
+  if (parseSignedNumber(data.saveBonus)) fm.push(`save_bonus: ${parseSignedNumber(data.saveBonus)}`);
   if (data.chargesMax) {
     fm.push(`charges_max: ${Number(data.chargesMax) || 0}`);
     fm.push(`charges_current: ${Number(data.chargesMax) || 0}`);
@@ -20791,6 +21317,12 @@ function buildHomebrewItemNote(data) {
   // (see itemAbilityBonuses / syncAbilityBonusSources).
   const abilityBonusPairs = Object.entries(data.abilityBonuses || {}).filter(([, v]) => Number(v));
   if (abilityBonusPairs.length) fm.push(`ability_bonuses: { ${abilityBonusPairs.map(([k, v]) => `${k}: ${Number(v)}`).join(", ")} }`);
+  // "your score becomes N" (itemSetScores) and what using a consumable does
+  const setScorePairs = Object.entries(data.setScores || {}).filter(([, v]) => Number(v) > 0);
+  if (setScorePairs.length) fm.push(`set_scores: { ${setScorePairs.map(([k, v]) => `${k}: ${Number(v)}`).join(", ")} }`);
+  if (Number(data.useTempHp) > 0) fm.push(`temp_hp: ${Number(data.useTempHp)}`);
+  if (data.useDuration) fm.push(`duration: ${yamlQuote(data.useDuration)}`);
+  if (data.consumable) fm.push("consumable: true");
 
   const cleanPowers = (data.powers || []).filter((p) => p && p.name && p.name.trim());
   if (cleanPowers.length) {
@@ -21022,6 +21554,39 @@ function openHomebrewItemWizard(onDone) {
     abilityBonusInputs[k] = inp;
   }
 
+  // -- "Your score becomes N" (Amulet of Health, Potion of Giant Strength) --
+  modal.createEl("h4", { text: "Ability Score Becomes (optional)" });
+  modal.createEl("p", {
+    cls: "setting-item-description",
+    text: "The score becomes this number (if it isn't higher already): Amulet of Health CON 19, Potion of Hill Giant Strength STR 21. A worn item counts while equipped (and attuned); a potion or other consumable when it's used.",
+  });
+  const setScoreRow = modal.createEl("div", { cls: "action-modal-row homebrew-ability-bonus-row" });
+  const setScoreInputs = {};
+  for (const k of ["str", "dex", "con", "int", "wis", "cha"]) {
+    const cell = setScoreRow.createEl("label", { cls: "homebrew-ability-bonus-cell" });
+    cell.createEl("span", { text: k.toUpperCase() });
+    const inp = cell.createEl("input", { type: "text", cls: "action-modal-narrow" });
+    inp.placeholder = "—";
+    setScoreInputs[k] = inp;
+  }
+
+  // -- Consumables: what using one does --
+  modal.createEl("h4", { text: "When Used (potions & consumables, optional)" });
+  modal.createEl("p", {
+    cls: "setting-item-description",
+    text: "A potion or consumable gets a Drink / Use button in the inventory: it uses one up and applies this item's bonuses until the effect ends (the ✕ on the Conditions tab, or a rest - an hour or less ends on a Short Rest).",
+  });
+  const useRow = modal.createEl("div", { cls: "action-modal-row" });
+  useRow.createEl("span", { cls: "action-modal-label", text: "Temporary HP" });
+  const useTempHpInput = useRow.createEl("input", { type: "text", cls: "action-modal-narrow" });
+  useTempHpInput.placeholder = "0";
+  useRow.createEl("span", { cls: "action-modal-label", text: "Duration" });
+  const useDurationInput = useRow.createEl("input", { type: "text" });
+  useDurationInput.placeholder = "e.g. 1 hour";
+  const useConsumableRow = modal.createEl("label", { cls: "action-modal-row" });
+  const useConsumableCb = useConsumableRow.createEl("input", { type: "checkbox" });
+  useConsumableRow.createEl("span", { text: " Consumable (used up), even if it isn't a potion" });
+
   // -- AC bonus for items that aren't armor (v1.11.8, GitHub #10) --
   const acItemSection = modal.createEl("div");
   acItemSection.createEl("h4", { text: "AC Bonus (optional)" });
@@ -21036,6 +21601,17 @@ function openHomebrewItemWizard(onDone) {
   const acItemNoArmorRow = acItemSection.createEl("label", { cls: "action-modal-row" });
   const acItemNoArmorCheckbox = acItemNoArmorRow.createEl("input", { type: "checkbox" });
   acItemNoArmorRow.createEl("span", { text: " Only while wearing no armor and no shield" });
+
+  // -- Saving throw bonus (any category): Cloak / Ring of Protection --
+  modal.createEl("h4", { text: "Saving Throw Bonus (optional)" });
+  modal.createEl("p", {
+    cls: "setting-item-description",
+    text: "Added to every saving throw (Cloak of Protection +1, Ring of Protection +1). Counts while the item is equipped, and attuned if it requires attunement.",
+  });
+  const saveBonusRow = modal.createEl("div", { cls: "action-modal-row" });
+  saveBonusRow.createEl("span", { cls: "action-modal-label", text: "All saving throws" });
+  const saveBonusInput = saveBonusRow.createEl("input", { type: "text", cls: "action-modal-narrow" });
+  saveBonusInput.placeholder = "0";
 
   // -- Charges (any category) --
   modal.createEl("h4", { text: "Charges (optional)" });
@@ -21162,6 +21738,7 @@ function openHomebrewItemWizard(onDone) {
       stealthDisadvantage: aStealthCheckbox.checked,
       acBonus: acItemBonusInput.value.trim(),
       acBonusNoArmor: acItemNoArmorCheckbox.checked,
+      saveBonus: saveBonusInput.value.trim(),
       chargesMax: chargesMaxInput.value.trim(),
       chargesRecharge: chargesRechargeInput.value.trim(),
       abilityBonuses: Object.fromEntries(
@@ -21169,6 +21746,14 @@ function openHomebrewItemWizard(onDone) {
           .map(([k, inp]) => [k, parseInt(String(inp.value).replace(/^\+/, ""), 10) || 0])
           .filter(([, v]) => v)
       ),
+      setScores: Object.fromEntries(
+        Object.entries(setScoreInputs)
+          .map(([k, inp]) => [k, parseInt(String(inp.value), 10) || 0])
+          .filter(([, v]) => v > 0)
+      ),
+      useTempHp: useTempHpInput.value.trim(),
+      useDuration: useDurationInput.value.trim(),
+      consumable: useConsumableCb.checked,
       powers: powers.map((p) => ({ ...p })),
     };
     overlay.remove();
@@ -22363,8 +22948,9 @@ async function runCharacterImport(app, plan, entries, settings) {
 // would REMOVE something from the sheet (a spell, an item, a language, a
 // resistance) starts unticked, because the sheet may hold things D&D
 // Beyond doesn't know about (vault-only items, homebrew, DM handouts).
-// Play state is never offered: current HP only moves with a changed max,
-// and spent uses / slots, conditions, notes and backstory stay as they are.
+// Current HP, temporary HP and Heroic Inspiration follow D&D Beyond (ticked
+// by default); spent uses / slots, conditions, notes and backstory stay as
+// they are.
 
 function ddbLinkName(link) {
   return String(link || "")
@@ -22422,6 +23008,18 @@ async function buildDdbRefreshChanges(app, mainFile, snap) {
   if (Number(fd.hpMax) && Number(mainFm.hp_max) !== Number(fd.hpMax)) {
     add(basics, `Max HP: ${mainFm.hp_max ?? "—"} → ${fd.hpMax} (current HP moves by the same amount)`, true, { kind: "hpmax", to: Number(fd.hpMax) });
   }
+  // Play state from D&D Beyond: current / temporary HP and Heroic
+  // Inspiration. Current HP is set to D&D Beyond's number after any max
+  // HP change above.
+  if (fd.hpCurrent != null && fd.hpCurrent !== "" && Number(mainFm.hp_current) !== Number(fd.hpCurrent)) {
+    add(basics, `Current HP: ${mainFm.hp_current ?? "—"} → ${fd.hpCurrent}`, true, { kind: "hpcurrent", to: Number(fd.hpCurrent) || 0 });
+  }
+  if (fd.tempHp != null && (Number(mainFm.temp_hp) || 0) !== (Number(fd.tempHp) || 0)) {
+    add(basics, `Temporary HP: ${Number(mainFm.temp_hp) || 0} → ${Number(fd.tempHp) || 0}`, true, { kind: "main", key: "temp_hp", to: Number(fd.tempHp) || 0 });
+  }
+  if (snap.char && typeof snap.char.inspiration === "boolean" && !!mainFm.heroic_inspiration !== snap.char.inspiration) {
+    add(basics, `Heroic Inspiration: ${mainFm.heroic_inspiration ? "yes" : "no"} → ${snap.char.inspiration ? "yes" : "no"}`, true, { kind: "main", key: "heroic_inspiration", to: snap.char.inspiration });
+  }
   const abField = (key, label, to, same) => {
     const from = abFm[key];
     if (to == null || (same ? same(from, to) : String(from ?? "") === String(to))) return;
@@ -22438,7 +23036,8 @@ async function buildDdbRefreshChanges(app, mainFile, snap) {
   const scores = group("Ability scores");
   for (const k of ABILITY_KEYS_LOWER) {
     const to = Number(fd.abilityScores && fd.abilityScores[`${k}_score`]);
-    const from = Number(abFm[`${k}_score`]);
+    // without what an active effect (a drunk potion) adds - that stays on top
+    const from = Number(abFm[`${k}_score`]) - effectScoreBonus(abFm, k);
     if (!to || from === to) continue;
     add(scores, `${k.toUpperCase()}: ${isNaN(from) ? "—" : from} → ${to}`, true, { kind: "score", key: k, delta: to - (isNaN(from) ? 10 : from) });
   }
@@ -22453,10 +23052,23 @@ async function buildDdbRefreshChanges(app, mainFile, snap) {
   }
   const curSkills = Array.isArray(abFm.skills_list) ? abFm.skills_list : [];
   const skillState = (s) => (s && s.expertise ? "expertise" : s && s.prof ? "proficient" : "not proficient");
+  const advState = (s) => (s && s.advantage ? "advantage" : s && s.disadvantage ? "disadvantage" : "");
   for (const sk of fd.skills || []) {
     const cur = curSkills.find((c) => c && String(c.name).toLowerCase() === String(sk.name).toLowerCase());
-    if (!cur || skillState(cur) === skillState(sk)) continue;
-    add(profs, `${sk.name}: ${skillState(cur)} → ${skillState(sk)}`, true, { kind: "skill", name: sk.name, prof: !!sk.prof, expertise: !!sk.expertise, mod: sk.mod });
+    if (!cur) continue;
+    const profChanged = skillState(cur) !== skillState(sk);
+    const effShift = effectModShift(abFm, abilityKeyOf(cur.ability));
+    const modChanged = parseSignedNumber(cur.mod) - effShift !== parseSignedNumber(sk.mod);
+    const advChanged = advState(cur) !== advState(sk) || String(cur.advantage_note || "") !== String(sk.advantage_note || "") || String(cur.disadvantage_note || "") !== String(sk.disadvantage_note || "");
+    if (!profChanged && !advChanged && !modChanged) continue;
+    const parts = [];
+    if (profChanged) parts.push(`${skillState(cur)} → ${skillState(sk)}`);
+    if (modChanged) parts.push(`${signedText(parseSignedNumber(cur.mod) - effShift)} → ${signedText(parseSignedNumber(sk.mod))}`);
+    if (advChanged) parts.push(advState(sk) ? `${advState(sk)}${sk.advantage_note || sk.disadvantage_note ? ` (${sk.advantage_note || sk.disadvantage_note})` : ""}` : `no longer ${advState(cur) || "advantage"}`);
+    add(profs, `${sk.name}: ${parts.join(", ")}`, true, {
+      kind: "skill", name: sk.name, prof: !!sk.prof, expertise: !!sk.expertise, mod: sk.mod,
+      advantage: !!sk.advantage, disadvantage: !!sk.disadvantage, advantage_note: sk.advantage_note || "", disadvantage_note: sk.disadvantage_note || "", profChanged: profChanged || modChanged,
+    });
   }
   const listDiff = (title, curList, newList, kind) => {
     const cur = (Array.isArray(curList) ? curList : []).map(String);
@@ -22591,12 +23203,15 @@ async function buildDdbRefreshChanges(app, mainFile, snap) {
   return { groups: groups.filter((g) => g.items.length), unmatchedSpells: stillUnmatched };
 }
 
-async function applyDdbRefreshChanges(app, mainFile, snap, picked) {
+async function applyDdbRefreshChanges(app, mainFile, snap, picked, progress) {
   const of = (kind) => picked.filter((c) => c.kind === kind);
+  const step = async (text) => {
+    if (progress) await progress.step(text);
+  };
   // New notes first, so the spells / items / creatures below can link them.
   const madeNotes = new Map();
   if (of("noteCreate").length) {
-    const res = await createDdbNotes(app, ddbPluginSettings(app), of("noteCreate").map((c) => c.entry), null, await fetchDdbConfig());
+    const res = await createDdbNotes(app, ddbPluginSettings(app), of("noteCreate").map((c) => c.entry), null, await fetchDdbConfig(), progress);
     for (const r of res.created) madeNotes.set(`${r.entry.kind}:${spellNameKey(r.entry.name)}`, r.file);
     if (res.failed.length) new Notice(`Couldn't create notes for: ${res.failed.map((f) => f.entry.name).join(", ")}`, 8000);
   }
@@ -22604,6 +23219,7 @@ async function applyDdbRefreshChanges(app, mainFile, snap, picked) {
   const newLevel = (of("main").find((c) => c.key === "level") || {}).to;
 
   // ---- Main note ----
+  await step("Updating the sheet: character");
   let mainResult = null;
   await app.fileManager.processFrontMatter(mainFile, (fm) => {
     for (const c of of("main")) fm[c.key] = c.key === "level" || c.key === "armor_class" ? Number(c.to) || c.to : c.to;
@@ -22612,6 +23228,7 @@ async function applyDdbRefreshChanges(app, mainFile, snap, picked) {
       fm.hp_max = c.to;
       fm.hp_current = Math.max(0, Math.min(c.to, (Number(fm.hp_current) || 0) + (c.to - oldMax)));
     }
+    for (const c of of("hpcurrent")) fm.hp_current = Math.max(0, Math.min(Number(fm.hp_max) || c.to, c.to));
     const training = of("training");
     if (training.length) {
       const ip = { armor: [], weapons: [], tools: [], ...(fm.imported_proficiencies || {}) };
@@ -22628,6 +23245,7 @@ async function applyDdbRefreshChanges(app, mainFile, snap, picked) {
   app.workspace.trigger("dnd-sheet:main-file-changed", mainFile.path, mainResult);
 
   // ---- Abilities companion ----
+  await step("Updating the sheet: abilities, saves and skills");
   const abKinds = ["ab", "score", "save", "skill", "languages", "specialSenses"];
   if (picked.some((c) => abKinds.includes(c.kind))) {
     const abFile = await ensureAbilitiesSubFile(app, mainFile);
@@ -22642,7 +23260,9 @@ async function applyDdbRefreshChanges(app, mainFile, snap, picked) {
           const sv = fm.saves_list.find((s) => s && abilityKeyOf(s.ability) === c.ability);
           if (!sv) continue;
           sv.prof = c.prof;
-          sv.mod = c.mod;
+          // D&D Beyond's number is ability + proficiency; equipped item
+          // save bonuses recorded on this sheet stay on top of it
+          sv.mod = signedText(parseSignedNumber(c.mod) + recordedSaveBonus(fm) + effectModShift(fm, abilityKeyOf(sv.ability)));
         }
         fm.saves_list = fm.saves_list;
       }
@@ -22650,10 +23270,19 @@ async function applyDdbRefreshChanges(app, mainFile, snap, picked) {
         for (const c of of("skill")) {
           const sk = fm.skills_list.find((s) => s && String(s.name).toLowerCase() === String(c.name).toLowerCase());
           if (!sk) continue;
-          const delta = parseSignedNumber(c.mod) - parseSignedNumber(sk.mod);
+          sk.advantage = !!c.advantage;
+          sk.disadvantage = !!c.disadvantage;
+          if (c.advantage_note) sk.advantage_note = c.advantage_note;
+          else delete sk.advantage_note;
+          if (c.disadvantage_note) sk.disadvantage_note = c.disadvantage_note;
+          else delete sk.disadvantage_note;
+          if (c.profChanged === false) continue;
+          // D&D Beyond's total + what an active effect adds on this sheet
+          const newMod = signedText(parseSignedNumber(c.mod) + effectModShift(fm, abilityKeyOf(sk.ability)));
+          const delta = parseSignedNumber(newMod) - parseSignedNumber(sk.mod);
           sk.prof = c.prof;
           sk.expertise = c.expertise;
-          sk.mod = c.mod;
+          sk.mod = newMod;
           // The passive sense built on this skill moves with it.
           if (delta && Array.isArray(fm.senses_list)) {
             for (const se of fm.senses_list) {
@@ -22678,6 +23307,7 @@ async function applyDdbRefreshChanges(app, mainFile, snap, picked) {
   }
 
   // ---- Features ----
+  await step("Updating the sheet: features");
   const newFeats = of("feature");
   if (newFeats.length) {
     const ctx = usesFormulaCtx(app, mainFile, newLevel != null ? Number(newLevel) : undefined);
@@ -22708,6 +23338,7 @@ async function applyDdbRefreshChanges(app, mainFile, snap, picked) {
   }
 
   // ---- Spells ----
+  await step("Updating the sheet: spells");
   if (of("spellAdd").length || of("spellRemove").length) {
     const spellsFile = await ensureSpellsSubFile(app, mainFile);
     await app.fileManager.processFrontMatter(spellsFile, (sfm) => {
@@ -22731,6 +23362,7 @@ async function applyDdbRefreshChanges(app, mainFile, snap, picked) {
   }
 
   // ---- Inventory + coins ----
+  await step("Updating the sheet: inventory and coins");
   const invKinds = ["itemAdd", "itemQty", "itemEquip", "itemRemove", "itemLink", "currency"];
   if (picked.some((c) => invKinds.includes(c.kind))) {
     const invFile = await ensureInventorySubFile(app, mainFile);
@@ -22768,6 +23400,7 @@ async function applyDdbRefreshChanges(app, mainFile, snap, picked) {
   }
 
   // ---- Creatures ----
+  await step("Updating the sheet: creatures");
   if (of("creatureAdd").length) {
     const crFile = await ensureCharacterFile(app, mainFile, "Creatures", "---\ncssclasses:\n  - dnd-sheet\ncreatures_list: []\n---\n");
     await app.fileManager.processFrontMatter(crFile, (cfm) => {
@@ -22781,6 +23414,7 @@ async function applyDdbRefreshChanges(app, mainFile, snap, picked) {
   }
 
   // ---- Defenses ----
+  await step("Updating the sheet: defenses");
   if (of("defAdd").length || of("defRemove").length) {
     const defFile = await ensureCharacterFile(app, mainFile, "Defenses", "---\ncssclasses:\n  - dnd-sheet\ndefenses_active: []\n---\n");
     await app.fileManager.processFrontMatter(defFile, (dfm) => {
@@ -22797,6 +23431,15 @@ async function applyDdbRefreshChanges(app, mainFile, snap, picked) {
       await syncFormulaUses(app, mainFile, newLevel != null ? Number(newLevel) : undefined);
     } catch (e) {
       // Runs again on the next metadata change anyway.
+    }
+  }
+  // A running "your score becomes N" effect (a drunk potion) stays at N
+  // when the score under it changed.
+  if (of("score").length) {
+    try {
+      await syncEffectSources(app, mainFile, activeEffectsOf(app, mainFile));
+    } catch (e) {
+      // ends on the next rest anyway
     }
   }
 }
@@ -22917,15 +23560,19 @@ class DdbRefreshModal extends Modal {
         this.close();
         return;
       }
-      apply.disabled = true;
-      apply.setText("Applying…");
+      // close first so the sheet isn't hidden behind a frozen-looking
+      // window; the progress box shows what's happening
+      this.close();
+      const progress = new DdbProgress(`Refreshing ${name} from D&D Beyond`);
+      await progress.step("Starting…");
       try {
-        await applyDdbRefreshChanges(this.app, this.mainFile, this.snap, picked);
+        await applyDdbRefreshChanges(this.app, this.mainFile, this.snap, picked, progress);
         new Notice(`Updated ${name} from D&D Beyond (${picked.length} change${picked.length === 1 ? "" : "s"}).`);
       } catch (e) {
         new Notice(`Couldn't finish the refresh: ${(e && e.message) || e}`, 8000);
+      } finally {
+        progress.hide();
       }
-      this.close();
       if (this.onDone) {
         try {
           await this.onDone();
@@ -25291,7 +25938,7 @@ class CompactCharacterCard extends MarkdownRenderChild {
     const list = (abFm.skills_list || []).filter((s) => s && s.name);
     for (const sk of list) {
       const row = sec.createDiv({ cls: "onednd-cc-skill" });
-      const mark = sk.expertise ? "●" : sk.prof ? "◐" : sk.half ? "◔" : "○";
+      const mark = sk.expertise ? "◉" : sk.prof ? "●" : sk.half ? "◐" : "○";
       row.createSpan({ cls: `onednd-cc-skill-dot${sk.expertise || sk.prof ? " is-prof" : ""}`, text: mark });
       const ab = atlasText(sk.ability) || COMPACT_SKILL_ABILITY[String(sk.name).toLowerCase()] || "";
       row.createSpan({ cls: "onednd-cc-skill-name", text: `${sk.name}${ab ? ` (${ab.charAt(0).toUpperCase()}${ab.slice(1, 3).toLowerCase()})` : ""}` });
@@ -28930,7 +29577,7 @@ module.exports = class Dnd2024CharacterSheetPlugin extends Plugin {
       const specialSenses = deriveSensesFromRace(refs.raceSelect.value);
       const saves = refs.saveRows.map((r) => ({ ability: r.ability, mod: r.modInput.textContent, prof: r.profCb.checked }));
       const senses = refs.senseRows.map((r) => ({ name: r.name, value: r.valueSpan ? r.valueSpan.textContent : r.valInput.value }));
-      const skills = refs.skillRows.map((r) => ({ ...(r.orig || {}), ability: r.ability, name: r.name, mod: r.modInput.textContent, prof: r.profCb.checked, expertise: r.profCb.checked && r.expCb.checked }));
+      const skills = refs.skillRows.map((r) => ({ ...(r.orig || {}), ability: r.ability, name: r.name, mod: r.modInput.textContent, prof: r.profCb.checked, expertise: r.profCb.checked && r.expCb.checked, advantage: !!(r.advCb && r.advCb.checked) }));
 
       const { classNames, subclasses, classLevels, level } = collectClassSelections();
 
@@ -29557,7 +30204,21 @@ tags:
   // write instead of creating a new sheet - see OverviewTracker's
   // refreshFromDndBeyond. Returns undefined when the fetch failed (a Notice
   // already said why).
+  // Wraps the import in a progress box (unless the caller - Refresh from
+  // D&D Beyond - passes its own in opts.progress).
   async importFromDndBeyond(idOrUrl, opts) {
+    if (opts && opts.progress) return this.importFromDndBeyondSteps(idOrUrl, opts);
+    const progress = new DdbProgress("Import from D&D Beyond");
+    try {
+      return await this.importFromDndBeyondSteps(idOrUrl, { ...(opts || {}), progress });
+    } finally {
+      progress.hide();
+    }
+  }
+
+  async importFromDndBeyondSteps(idOrUrl, opts) {
+    const progress = opts.progress;
+    const step = (text) => progress.step(text);
     const id = extractDdbCharacterId(idOrUrl);
     if (!id) {
       new Notice("That doesn't look like a D&D Beyond character URL or ID.");
@@ -29566,6 +30227,7 @@ tags:
 
     let char;
     try {
+      await step("Fetching the character from D&D Beyond…");
       char = await fetchDdbCharacterData(id);
     } catch (e) {
       new Notice(
@@ -29577,19 +30239,22 @@ tags:
 
     // Spells / items / creatures with no note in this vault: offer to write
     // one for each (filled in from D&D Beyond) before anything is linked.
+    await step("Looking for spells, items and creatures your vault doesn't have…");
     const ddbCfg = await fetchDdbConfig();
     const noteIndex = buildDdbNoteIndex(this.app);
     const missingNotes = findDdbMissingNotes(noteIndex, char);
     let notesReport = null;
     if (!(opts && opts.snapshotOnly) && missingNotes.spells.length + missingNotes.items.length + missingNotes.creatures.length) {
+      await step("Waiting for your choice…");
       const pickedNotes = await askDdbMissingNotes(this.app, missingNotes, ddbNoteFolders(this.settings, this.app));
       if (pickedNotes === null) {
         new Notice("D&D Beyond import cancelled.");
         return;
       }
-      if (pickedNotes.length) notesReport = await createDdbNotes(this.app, this.settings, pickedNotes, noteIndex, ddbCfg);
+      if (pickedNotes.length) notesReport = await createDdbNotes(this.app, this.settings, pickedNotes, noteIndex, ddbCfg, progress);
     }
 
+    await step("Reading the character…");
     const totalLevel = ddbCalcLevel(char) || 1;
     const pb = proficiencyBonusForLevel(totalLevel);
     const rawStats = ddbComputeRawStats(char);
@@ -29618,18 +30283,15 @@ tags:
       return { ability: key.toUpperCase(), mod: formatSigned(total), prof };
     });
 
-    const skills = DDB_SKILL_DEFS.map((skill) => {
-      const expertise = allMods.some((m) => m.type === "expertise" && m.subType === skill.key);
-      const prof = expertise || allMods.some((m) => m.type === "proficiency" && m.subType === skill.key);
-      const total = abilityModFromScore(rawStats[skill.stat]) + (prof ? pb * (expertise ? 2 : 1) : 0);
-      return { ability: skill.stat.toUpperCase(), name: skill.name, mod: formatSigned(total), prof, expertise };
-    });
+    const skillTotals = ddbSkillTotals(char, rawStats, pb);
+    const skills = skillTotals.skills;
 
+    // 10 + the skill's total + bonuses to the passive itself (Allfather's
+    // Eye: passive Perception +2)
     const passiveFor = (skillName, statKey) => {
       const sk = skills.find((s) => s.name === skillName);
-      const prof = sk ? sk.prof : false;
-      const expertise = sk ? sk.expertise : false;
-      return 10 + abilityModFromScore(rawStats[statKey]) + (prof ? pb * (expertise ? 2 : 1) : 0);
+      const base = sk ? parseSignedNumber(sk.mod) : abilityModFromScore(rawStats[statKey]);
+      return 10 + base + (skillTotals.passiveBonus[skillName.toLowerCase()] || 0);
     };
     const senses = [
       { name: "Passive Perception", value: passiveFor("Perception", "wis") },
@@ -29822,6 +30484,7 @@ tags:
 
     let newFile;
     try {
+      await step("Creating the character sheet…");
       newFile = await this.createNewCharacterSheet(formData);
     } catch (e) {
       new Notice(`Couldn't create the character sheet: ${e.message || e}`);
@@ -29849,6 +30512,7 @@ tags:
     // Actions/AC on their own - same limitation any manually-added,
     // unlinked gear already has on this sheet).
     try {
+      await step("Writing inventory and coins…");
       const invFile = await ensureInventorySubFile(this.app, newFile);
       await this.app.fileManager.processFrontMatter(invFile, (ifm) => {
         const byId = new Map(equippedFlags.map((e) => [e.id, e.equipped]));
@@ -29887,6 +30551,7 @@ tags:
         resist.push({ name, type: typeLabel });
       }
       if (resist.length) {
+        await step("Writing defenses…");
         const defFile = await ensureCharacterFile(
           this.app,
           newFile,
@@ -29919,6 +30584,7 @@ tags:
     // belong in.
     if (creatureEntries.length) {
       try {
+        await step("Writing creatures…");
         const crFile = await ensureCharacterFile(this.app, newFile, "Creatures", "---\ncssclasses:\n  - dnd-sheet\ncreatures_list: []\n---\n");
         await this.app.fileManager.processFrontMatter(crFile, (cfm) => {
           const list = Array.isArray(cfm.creatures_list) ? cfm.creatures_list : [];
@@ -29950,6 +30616,7 @@ tags:
         appearance_notes: traits.appearance ? ddbStripHtml(traits.appearance) : "",
       };
       if (Object.values(bgUpdates).some((v) => v)) {
+        await step("Writing background…");
         const bgFile = await ensureCharacterFile(
           this.app,
           newFile,
@@ -29994,6 +30661,7 @@ appearance_notes: ""
         );
       }
       if (notes.backstory || notesParts.length) {
+        await step("Writing notes…");
         const notesFile = await ensureCharacterFile(
           this.app,
           newFile,

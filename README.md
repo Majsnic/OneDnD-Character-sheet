@@ -20,8 +20,9 @@ A full walkthrough — installing the plugin (and its one required dependency), 
 - Actions tab that automatically lists weapon attacks and damage-dealing cantrips/spells alongside manually-added actions.
 - Mobile-friendly navigation, adapted layouts for phone/tablet use.
 - D&D Beyond character importer (Settings tab).
-- PDF export, built around the official 2014-style character sheet PDF layout.
+- PDF export: the official 2014-style character sheet, or the deloaf character sheet (standard 2 pages, or an extended 3-page version for big casters). A preview window shows both filled in with your character.
 - Level-up flow wired to Ability Score Improvement / Feat choices.
+- **New in 1.13.0 — Two PDF sheets and D&D Beyond notes:** Export PDF shows the official sheet and the [deloaf character sheet](https://sheets.deloaf.ca) side by side, already filled in with your character; click the one you want. Importing or refreshing from D&D Beyond writes notes for spells, items and creatures your vault doesn't have yet. Skills show Advantage / Disadvantage (A / D), and Refresh also brings current HP and Heroic Inspiration.
 - **New in 1.12.0 — Show any feature on the Actions tab:** Edit Features has a *Show on Actions tab* choice (Action / Bonus Action / Reaction / Other), so homebrew resources get a row with their Uses next to Channel Divinity. Plus a D&D Beyond-style Unarmed Strike card and a two-row Actions table on phones.
 - **New in 1.11.7 — Refresh from D&D Beyond:** the Overview card's ☰ menu (Update Character Sheet, Level Up, Export) has a *Refresh from D&D Beyond* entry that shows every change since the last import and applies only what you tick.
 - **New in 1.11.6 — Class resource counters:** Rage, Channel Divinity, Wild Shape, Focus Points, Sorcery Points, Indomitable, Arcane Recovery and Natural Recovery have Uses boxes that follow your class level, and Rage, Channel Divinity, Wild Shape and Second Wind give back one use on a Short Rest.
@@ -150,6 +151,10 @@ Run the command "Clean up unused character sheet data", or use Settings → Char
 ## Reporting bugs
 
 Found something broken? Please [open an issue on GitHub](https://github.com/Majsnic/DnD-2024-Character-sheet-plugin/issues/new) — include your Obsidian version, this plugin's version (Settings → Community plugins → installed plugins list), and what you were doing right before it happened. You can also jump straight there from inside Obsidian: Settings → D&D 2024 Character Sheet → "Report a Bug".
+
+## deloaf character sheet
+
+The deloaf character sheet used by Export PDF is designed by deloaf — [sheets.deloaf.ca](https://sheets.deloaf.ca) — and is included with his permission. The plugin adds fillable fields to it; the sheet's design belongs to its author.
 
 ## SRD Attribution
 
