@@ -53,6 +53,7 @@ stealth_disadvantage: true
 ac_bonus: 1                      # Ring / Cloak of Protection: added to AC while equipped (and attuned, if required)
 ac_bonus_no_armor: true          # optional - only while wearing no armor and no shield (Bracers of Defense)
 save_bonus: 1                    # Cloak / Ring of Protection: added to every saving throw while equipped (and attuned, if required)
+check_bonus: 1                   # Stone of Good Luck: added to every ability check (skills, passive senses, initiative) while equipped (and attuned, if required)
 set_scores: { con: 19 }          # "your score becomes N" (Amulet of Health; a potion's when it's drunk). Never lowers a score.
 consumable: true                 # used up rather than worn (potions, elixirs, "Potion of..." names are consumable anyway)
 duration: "1 hour"               # a used item's effect: 1 hour or less ends on a Short Rest, longer on a Long Rest

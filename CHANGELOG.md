@@ -2,6 +2,14 @@
 
 All notable changes to One DnD Character Sheet. Newest first.
 
+## 1.14.0 – 2026-12-24
+
+### Added
+- **Bonus to every ability check** (Stone of Good Luck): added to every skill, the passive senses and initiative.
+  - Items: Add Item has an *All ability checks* field next to *All saving throws* (`check_bonus` on the item note), counted while the item is equipped (and attuned, if it needs it).
+  - Homebrew features: *Add a bonus to a stat* has a new target, *All ability checks*, lasting while the feature does.
+  - The Stone of Good Luck is recognised by name (+1 to ability checks and saving throws), so existing notes need no change. D&D Beyond items bring `check_bonus` along, and Refresh doesn't count it twice.
+
 ## 1.13.1 – 2026-12-21
 
 A security update. Please update, especially if you import characters from zips other people share, or import from D&D Beyond.

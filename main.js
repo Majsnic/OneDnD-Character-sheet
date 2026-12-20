@@ -3442,7 +3442,7 @@ async function applyStatBonusSideEffect(app, mainFile, defOrDefs, featName) {
         const entry = list.find((s) => s && String(s.name || "").toLowerCase() === String(def.targetSkill || "").toLowerCase());
         if (entry) {
           const profPart = entry.prof ? profBonus * (entry.expertise ? 2 : 1) : 0;
-          const total = abilityMod(entry.ability) + profPart + bonusAmount;
+          const total = abilityMod(entry.ability) + profPart + bonusAmount + recordedCheckBonus(fm);
           entry.mod = total >= 0 ? `+${total}` : `${total}`;
           fm.skills_list = list;
         }
@@ -3461,11 +3461,11 @@ async function applyStatBonusSideEffect(app, mainFile, defOrDefs, featName) {
         if (entry && info) {
           const skillEntry = (fm.skills_list || []).find((s) => s && s.name === info.skill);
           const profPart = skillEntry && skillEntry.prof ? profBonus * (skillEntry.expertise ? 2 : 1) : 0;
-          entry.value = 10 + abilityMod(info.ability) + profPart + bonusAmount;
+          entry.value = 10 + abilityMod(info.ability) + profPart + bonusAmount + recordedCheckBonus(fm);
           fm.senses_list = list;
         }
       } else if (def.target === "initiative") {
-        const total = abilityMod("dex") + bonusAmount;
+        const total = abilityMod("dex") + bonusAmount + recordedCheckBonus(fm);
         fm.initiative = total >= 0 ? `+${total}` : `${total}`;
       }
       // def.target === "ability" is handled by syncAbilityBonusSources (see
@@ -3648,6 +3648,10 @@ const ITEM_EFFECT_TABLE = (() => {
   t["gauntlets of ogre power"] = { set_scores: { str: 19 } };
   t["headband of intellect"] = { set_scores: { int: 19 } };
   t["potion of heroism"] = { temp_hp: 10, duration: "1 hour" };
+  // +1 to ability checks and saving throws
+  t["stone of good luck"] = { check_bonus: 1, save_bonus: 1 };
+  t["stone of good luck luckstone"] = t["stone of good luck"];
+  t["luckstone"] = t["stone of good luck"];
   return t;
 })();
 function itemEffectKey(name) {
@@ -3677,12 +3681,13 @@ function itemUseEffect(fm, name) {
   const eff = {
     set_scores: itemSetScores(fm, name),
     ability_bonuses: itemAbilityBonuses(fm),
-    save_bonus: itemSaveBonus(fm),
+    save_bonus: itemSaveBonus(fm, name),
+    check_bonus: itemCheckBonus(fm, name),
     ac_bonus: parseSignedNumber(fm.ac_bonus != null ? fm.ac_bonus : fm.armor_class_bonus) || 0,
     temp_hp: Number(fm.temp_hp ?? fm.temporary_hp ?? row.temp_hp) || 0,
     duration: String(fm.duration ?? fm.effect_duration ?? row.duration ?? "").trim(),
   };
-  const any = Object.keys(eff.set_scores).length || Object.keys(eff.ability_bonuses).length || eff.save_bonus || eff.ac_bonus || eff.temp_hp;
+  const any = Object.keys(eff.set_scores).length || Object.keys(eff.ability_bonuses).length || eff.save_bonus || eff.check_bonus || eff.ac_bonus || eff.temp_hp;
   return any ? eff : null;
 }
 // Used up rather than worn: potions, elixirs, anything marked consumable or
@@ -3714,6 +3719,7 @@ function effectSummary(eff) {
   for (const [k, v] of Object.entries(eff.set_scores || {})) parts.push(`${k.toUpperCase()} ${v}`);
   for (const [k, v] of Object.entries(eff.ability_bonuses || {})) parts.push(`${k.toUpperCase()} ${v > 0 ? "+" : ""}${v}`);
   if (eff.save_bonus) parts.push(`saves ${eff.save_bonus > 0 ? "+" : ""}${eff.save_bonus}`);
+  if (eff.check_bonus) parts.push(`ability checks ${eff.check_bonus > 0 ? "+" : ""}${eff.check_bonus}`);
   if (eff.ac_bonus) parts.push(`AC ${eff.ac_bonus > 0 ? "+" : ""}${eff.ac_bonus}`);
   if (eff.temp_hp) parts.push(`${eff.temp_hp} temp HP`);
   return parts.join(", ");
@@ -3724,9 +3730,35 @@ function effectSummary(eff) {
 // item in `ability_bonus_sources` as `save`, next to its ability bonuses, so
 // equipping / unequipping (and attuning) adds it to or takes it off all six
 // saves exactly once.
-function itemSaveBonus(fm) {
-  if (!fm) return 0;
-  return parseSignedNumber(fm.save_bonus != null ? fm.save_bonus : fm.saving_throw_bonus) || 0;
+function itemSaveBonus(fm, name) {
+  const v = fm && (fm.save_bonus != null ? fm.save_bonus : fm.saving_throw_bonus);
+  if (v != null) return parseSignedNumber(v) || 0;
+  return Number((ITEM_EFFECT_TABLE[itemEffectKey(name)] || {}).save_bonus) || 0;
+}
+// An item's bonus to every ability check (Stone of Good Luck: `check_bonus:
+// 1`): every skill, the passive senses (10 + skill) and initiative (a DEX
+// check). Recorded per source as `check`, like `save`.
+function itemCheckBonus(fm, name) {
+  const v = fm && (fm.check_bonus != null ? fm.check_bonus : fm.ability_check_bonus);
+  if (v != null) return parseSignedNumber(v) || 0;
+  return Number((ITEM_EFFECT_TABLE[itemEffectKey(name)] || {}).check_bonus) || 0;
+}
+function recordedCheckBonus(abFm) {
+  let n = 0;
+  for (const v of Object.values((abFm && abFm.ability_bonus_sources) || {})) n += Number(v && v.check) || 0;
+  return n;
+}
+function shiftAllChecks(fm, delta) {
+  if (!delta) return;
+  if (Array.isArray(fm.skills_list)) {
+    for (const sk of fm.skills_list) if (sk) sk.mod = signedText(parseSignedNumber(sk.mod) + delta);
+    fm.skills_list = fm.skills_list;
+  }
+  if (Array.isArray(fm.senses_list)) {
+    for (const se of fm.senses_list) if (se && PASSIVE_SENSE_INFO[se.name] && se.value != null && se.value !== "") se.value = (Number(se.value) || 0) + delta;
+    fm.senses_list = fm.senses_list;
+  }
+  if (fm.initiative != null && fm.initiative !== "") fm.initiative = signedText(parseSignedNumber(fm.initiative) + delta);
 }
 // What the recorded sources add to every save right now - for code that
 // works a save out from scratch (ability mod + proficiency), so the item
@@ -3755,7 +3787,7 @@ function shiftAllSaves(fm, delta) {
   for (const sv of fm.saves_list) if (sv) sv.mod = signedText(parseSignedNumber(sv.mod) + delta);
   fm.saves_list = fm.saves_list;
 }
-const BONUS_SOURCE_KEYS = [...ABILITY_KEYS_LOWER, "save"];
+const BONUS_SOURCE_KEYS = [...ABILITY_KEYS_LOWER, "save", "check"];
 // Moves one ability score by `delta` in an Abilities frontmatter object, and
 // everything derived from its modifier by the change in modifier.
 function shiftAbilityScore(fm, key, delta) {
@@ -3863,6 +3895,7 @@ async function syncAbilityBonusSources(app, mainFile, scope, desiredIn, extraMut
       const want = clean(desired[k]), have = clean(applied[k]);
       for (const a of ABILITY_KEYS_LOWER) shiftAbilityScore(fm, a, (want[a] || 0) - (have[a] || 0));
       shiftAllSaves(fm, (want.save || 0) - (have.save || 0));
+      shiftAllChecks(fm, (want.check || 0) - (have.check || 0));
       if (Object.keys(want).length) applied[k] = want;
       else delete applied[k];
     }
@@ -3877,8 +3910,10 @@ async function syncAbilityBonusSources(app, mainFile, scope, desiredIn, extraMut
 function featureAbilityBonuses(features, ctx) {
   const desired = {};
   for (const feat of features || []) for (const def of statBonusDefsFor(feat && feat.name)) {
-    if (!def || def.target !== "ability") continue;
-    const key = abilityKeyOf(def.targetAbility);
+    if (!def || (def.target !== "ability" && def.target !== "checks")) continue;
+    // "All ability checks" is recorded as `check` (every skill, passives,
+    // initiative), lasting only while the feature does - like ability bonuses
+    const key = def.target === "checks" ? "check" : abilityKeyOf(def.targetAbility);
     if (!key) continue;
     let amount;
     if (def.source === "ability") amount = abilityModFromScore(ctx.abFm[`${abilityKeyOf(def.sourceAbility) || "con"}_score`]);
@@ -8367,6 +8402,7 @@ async function syncEffectSources(app, mainFile, effects) {
     if (!e || !e.id) continue;
     const b = { ...(e.ability_bonuses || {}) };
     if (Number(e.save_bonus)) b.save = Number(e.save_bonus);
+    if (Number(e.check_bonus)) b.check = Number(e.check_bonus);
     if (e.set_scores && Object.keys(e.set_scores).length) b.set = { ...e.set_scores };
     desired[`effect:${e.id}`] = b;
   }
@@ -8490,8 +8526,11 @@ async function resyncInventoryEffects(app, mainFile, overrideItems, opts) {
       const ifm = (f && (app.metadataCache.getFileCache(f) || {}).frontmatter) || {};
       if (ifm.requires_attunement && !item.attuned) continue;
       const b = itemAbilityBonuses(ifm);
-      const saveBonus = itemSaveBonus(ifm);
+      const itemName = (f && f.basename) || item.name;
+      const saveBonus = itemIsConsumable(ifm, itemName) ? 0 : itemSaveBonus(ifm, itemName);
       if (saveBonus) b.save = saveBonus;
+      const checkBonus = itemIsConsumable(ifm, itemName) ? 0 : itemCheckBonus(ifm, itemName);
+      if (checkBonus) b.check = checkBonus;
       // Amulet of Health, Gauntlets of Ogre Power: "your score becomes N"
       // (a consumable's set_scores only count once it's used - see Use)
       const setScores = itemIsConsumable(ifm, item.name || (f && f.basename)) ? {} : itemSetScores(ifm, (f && f.basename) || item.name);
@@ -11908,7 +11947,9 @@ function ddbActiveModifiers(char) {
     // the same item twice: active if any copy is
     state.set(d.id, (state.get(d.id) || false) || active);
   }
-  const items = (m.item || []).filter((x) => !x || x.componentId == null || !state.has(x.componentId) || state.get(x.componentId));
+  const items = (m.item || [])
+    .filter((x) => !x || x.componentId == null || !state.has(x.componentId) || state.get(x.componentId))
+    .map((x) => (x ? { ...x, _item: true } : x));
   return [...(m.class || []), ...(m.race || []), ...(m.background || []), ...(m.feat || []), ...items];
 }
 function ddbModNumber(m) {
@@ -11928,7 +11969,9 @@ function ddbSkillTotals(char, rawStats, pb) {
       if (mods.some((m) => m.type === "half-proficiency-round-up" && applies(m.subType))) profPart = Math.ceil(pb / 2);
       else if (mods.some((m) => m.type === "half-proficiency" && applies(m.subType))) profPart = Math.floor(pb / 2);
     }
-    const bonus = mods.filter((m) => m.type === "bonus" && applies(m.subType)).reduce((n, m) => n + ddbModNumber(m), 0);
+    // an item's bonus to every check (Stone of Good Luck) lives on its item
+    // note as check_bonus and is added by the sheet while it's equipped
+    const bonus = mods.filter((m) => m.type === "bonus" && applies(m.subType) && !(m._item && m.subType === "ability-checks")).reduce((n, m) => n + ddbModNumber(m), 0);
     const total = abilityModFromScore(rawStats[skill.stat]) + profPart + bonus;
     const out = { ability: skill.stat.toUpperCase(), name: skill.name, mod: formatSigned(total), prof, expertise };
     // Advantage / Disadvantage on this skill (D&D Beyond's green A / red D)
@@ -12622,6 +12665,9 @@ function buildDdbItemNote(def, cfg) {
   // a bonus to every saving throw (Cloak / Ring of Protection)
   const saveBonus = mods.filter((m) => m && m.type === "bonus" && m.subType === "saving-throws").reduce((n, m) => n + modVal(m), 0);
   if (saveBonus) fm.push(`save_bonus: ${saveBonus}`);
+  // a bonus to every ability check (Stone of Good Luck)
+  const checkBonus = mods.filter((m) => m && m.type === "bonus" && m.subType === "ability-checks").reduce((n, m) => n + modVal(m), 0);
+  if (checkBonus) fm.push(`check_bonus: ${checkBonus}`);
   // "your score becomes N" (Amulet of Health, Potion of Giant Strength)
   const setScores = {};
   for (const m of mods) {
@@ -12634,7 +12680,7 @@ function buildDdbItemNote(def, cfg) {
     const dur = (/for (1 hour|\d+ hours?|\d+ minutes?)/i.exec(String(d.description || "").replace(/<[^>]+>/g, "")) || [])[1];
     if (dur) fm.push(`duration: "${dur}"`);
   }
-  const other = mods.filter((m) => m && m.type === "bonus" && !["magic", "armor-class", "saving-throws"].includes(m.subType) && modVal(m));
+  const other = mods.filter((m) => m && m.type === "bonus" && !["magic", "armor-class", "saving-throws", "ability-checks"].includes(m.subType) && modVal(m));
   if (other.length) {
     fm.push("other_bonuses:");
     for (const m of other) fm.push(`  - { stat: ${ddbYaml(m.friendlySubtypeName || m.subType)}, effect: "${modVal(m) >= 0 ? "+" : ""}${modVal(m)}" }`);
@@ -16467,7 +16513,8 @@ function buildCharSheetFields(app, leftCol, rightCol, page, isCreate) {
       s.modInput.textContent = total >= 0 ? `+${total}` : `${total}`;
     }
     for (const sk of skillRows) {
-      const total = abilityMod(sk.ability) + (sk.profCb.checked ? profBonus * (sk.expCb && sk.expCb.checked ? 2 : 1) : 0);
+      // + Stone of Good Luck and other bonuses to every ability check
+      const total = abilityMod(sk.ability) + (sk.profCb.checked ? profBonus * (sk.expCb && sk.expCb.checked ? 2 : 1) : 0) + recordedCheckBonus(page);
       sk.modInput.textContent = total >= 0 ? `+${total}` : `${total}`;
     }
     // Passive Perception/Investigation/Insight = 10 + that skill's total.
@@ -16480,7 +16527,7 @@ function buildCharSheetFields(app, leftCol, rightCol, page, isCreate) {
       const proficient = linkedSkill ? linkedSkill.profCb.checked : sr.profCb.checked;
       const expert = !!(linkedSkill && linkedSkill.expCb && linkedSkill.expCb.checked);
       sr.profCb.checked = proficient;
-      const total = 10 + abilityMod(sr.ability) + (proficient ? profBonus * (expert ? 2 : 1) : 0);
+      const total = 10 + abilityMod(sr.ability) + (proficient ? profBonus * (expert ? 2 : 1) : 0) + recordedCheckBonus(page);
       sr.valueSpan.textContent = String(total);
     }
   };
@@ -20234,6 +20281,7 @@ function renderMechanicEditor(parentEl, holder, opts) {
       ["save", "A saving throw"],
       ["sense", "A passive sense"],
       ["initiative", "Initiative"],
+      ["checks", "All ability checks (every skill, passive senses and initiative)"],
       ["ability", "An ability score (a permanent increase, e.g. a feat)"],
     ];
     for (const [val, label] of TARGET_OPTS) {
@@ -20272,7 +20320,7 @@ function renderMechanicEditor(parentEl, holder, opts) {
       skillSelect.style.display = targetSelect.value === "skill" ? "" : "none";
       abilitySelect.style.display = (targetSelect.value === "save" || targetSelect.value === "ability") ? "" : "none";
       senseSelect.style.display = targetSelect.value === "sense" ? "" : "none";
-      pickerRow.style.display = targetSelect.value === "initiative" ? "none" : "";
+      pickerRow.style.display = targetSelect.value === "initiative" || targetSelect.value === "checks" ? "none" : "";
     };
     syncPickerVisibility();
     targetSelect.onchange = () => { m.target = targetSelect.value; syncPickerVisibility(); };
@@ -21350,6 +21398,7 @@ function buildHomebrewItemNote(data) {
     if (data.acBonusNoArmor) fm.push("ac_bonus_no_armor: true");
   }
   if (parseSignedNumber(data.saveBonus)) fm.push(`save_bonus: ${parseSignedNumber(data.saveBonus)}`);
+  if (parseSignedNumber(data.checkBonus)) fm.push(`check_bonus: ${parseSignedNumber(data.checkBonus)}`);
   if (data.chargesMax) {
     fm.push(`charges_max: ${Number(data.chargesMax) || 0}`);
     fm.push(`charges_current: ${Number(data.chargesMax) || 0}`);
@@ -21647,15 +21696,18 @@ function openHomebrewItemWizard(onDone) {
   acItemNoArmorRow.createEl("span", { text: " Only while wearing no armor and no shield" });
 
   // -- Saving throw bonus (any category): Cloak / Ring of Protection --
-  modal.createEl("h4", { text: "Saving Throw Bonus (optional)" });
+  modal.createEl("h4", { text: "Saving Throw & Ability Check Bonus (optional)" });
   modal.createEl("p", {
     cls: "setting-item-description",
-    text: "Added to every saving throw (Cloak of Protection +1, Ring of Protection +1). Counts while the item is equipped, and attuned if it requires attunement.",
+    text: "Saving throws: added to every saving throw (Cloak of Protection +1, Ring of Protection +1). Ability checks: added to every skill, the passive senses and initiative (Stone of Good Luck +1). Counts while the item is equipped, and attuned if it requires attunement.",
   });
   const saveBonusRow = modal.createEl("div", { cls: "action-modal-row" });
   saveBonusRow.createEl("span", { cls: "action-modal-label", text: "All saving throws" });
   const saveBonusInput = saveBonusRow.createEl("input", { type: "text", cls: "action-modal-narrow" });
   saveBonusInput.placeholder = "0";
+  saveBonusRow.createEl("span", { cls: "action-modal-label", text: "All ability checks" });
+  const checkBonusInput = saveBonusRow.createEl("input", { type: "text", cls: "action-modal-narrow" });
+  checkBonusInput.placeholder = "0";
 
   // -- Charges (any category) --
   modal.createEl("h4", { text: "Charges (optional)" });
@@ -21783,6 +21835,7 @@ function openHomebrewItemWizard(onDone) {
       acBonus: acItemBonusInput.value.trim(),
       acBonusNoArmor: acItemNoArmorCheckbox.checked,
       saveBonus: saveBonusInput.value.trim(),
+      checkBonus: checkBonusInput.value.trim(),
       chargesMax: chargesMaxInput.value.trim(),
       chargesRecharge: chargesRechargeInput.value.trim(),
       abilityBonuses: Object.fromEntries(
@@ -23304,7 +23357,9 @@ async function buildDdbRefreshChanges(app, mainFile, snap) {
     const cur = curSkills.find((c) => c && String(c.name).toLowerCase() === String(sk.name).toLowerCase());
     if (!cur) continue;
     const profChanged = skillState(cur) !== skillState(sk);
-    const effShift = effectModShift(abFm, abilityKeyOf(cur.ability));
+    // + what active effects and bonuses to every check on this sheet add
+    // (D&D Beyond's total leaves item check bonuses to the item notes)
+    const effShift = effectModShift(abFm, abilityKeyOf(cur.ability)) + recordedCheckBonus(abFm);
     const modChanged = parseSignedNumber(cur.mod) - effShift !== parseSignedNumber(sk.mod);
     const advChanged = advState(cur) !== advState(sk) || String(cur.advantage_note || "") !== String(sk.advantage_note || "") || String(cur.disadvantage_note || "") !== String(sk.disadvantage_note || "");
     if (!profChanged && !advChanged && !modChanged) continue;
@@ -23525,7 +23580,7 @@ async function applyDdbRefreshChanges(app, mainFile, snap, picked, progress) {
           else delete sk.disadvantage_note;
           if (c.profChanged === false) continue;
           // D&D Beyond's total + what an active effect adds on this sheet
-          const newMod = signedText(parseSignedNumber(c.mod) + effectModShift(fm, abilityKeyOf(sk.ability)));
+          const newMod = signedText(parseSignedNumber(c.mod) + effectModShift(fm, abilityKeyOf(sk.ability)) + recordedCheckBonus(fm));
           const delta = parseSignedNumber(newMod) - parseSignedNumber(sk.mod);
           sk.prof = c.prof;
           sk.expertise = c.expertise;
