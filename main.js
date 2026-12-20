@@ -5789,9 +5789,11 @@ async function ensurePartyInventoryFile(app, partyName) {
       }
     }
   }
-  const safeName = String(partyName || "Party").replace(/"/g, '\\"');
+  // JSON.stringify gives a valid YAML double-quoted string: quotes,
+  // backslashes and line breaks escaped (CodeQL: incomplete string escaping)
+  const safeName = JSON.stringify(String(partyName || "Party"));
   const defaultFrontmatter =
-    `---\ncssclasses:\n  - dnd-sheet\nparty_name: "${safeName}"\ninventory_list: []\n` +
+    `---\ncssclasses:\n  - dnd-sheet\nparty_name: ${safeName}\ninventory_list: []\n` +
     `currency:\n  pp: 0\n  gp: 0\n  ep: 0\n  sp: 0\n  cp: 0\n---\n`;
   try {
     subFile = await app.vault.create(subPath, defaultFrontmatter);
@@ -12093,19 +12095,45 @@ const DDB_ALIGNMENTS = {
   9: "Chaotic Evil",
 };
 
+// Removes HTML tags until none are left, so pieces that join up after one
+// pass ("<<b>script>") can't form a new tag (CodeQL: incomplete
+// multi-character sanitization). Any "<" still left is written as "&lt;",
+// so the text can never become a tag in a note.
+function stripHtmlTags(text) {
+  let s = String(text == null ? "" : text);
+  for (let i = 0; i < 20; i++) {
+    const next = s.replace(/<[^<>]*>/g, "");
+    if (next === s) break;
+    s = next;
+  }
+  return s.replace(/</g, "&lt;");
+}
+// HTML entities decoded in ONE pass ("&amp;lt;" becomes the text "&lt;",
+// never "<" - CodeQL: double unescaping). "&lt;" / "&gt;" stay as they
+// are: decoded they could form a tag in the note; Obsidian shows them as
+// < and > anyway.
+const HTML_ENTITY_TEXT = { amp: "&", quot: '"', apos: "'", nbsp: " ", "#39": "'", ndash: "–", mdash: "—", rsquo: "’", lsquo: "‘", rdquo: "”", ldquo: "“", hellip: "…", times: "×", minus: "−" };
+function decodeHtmlEntities(text) {
+  return String(text == null ? "" : text).replace(/&(#x[0-9a-f]+|#\d+|[a-z]+\d*);/gi, (all, name) => {
+    const key = name.toLowerCase();
+    if (key === "lt" || key === "gt") return all;
+    if (HTML_ENTITY_TEXT[key] != null) return HTML_ENTITY_TEXT[key];
+    if (key[0] === "#") {
+      const code = key[1] === "x" ? parseInt(key.slice(2), 16) : parseInt(key.slice(1), 10);
+      if (!code || code === 60 || code === 62 || code > 0x10ffff) return all;
+      return String.fromCodePoint(code);
+    }
+    return all;
+  });
+}
+
 function ddbStripHtml(html) {
-  return String(html || "")
+  const text = String(html || "")
     .replace(/<br\s*\/?>/gi, "\n")
     .replace(/<\/p>/gi, "\n\n")
     .replace(/<\/li>/gi, "\n")
-    .replace(/<li>/gi, "- ")
-    .replace(/<[^>]+>/g, "")
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&nbsp;/g, " ")
-    .replace(/&quot;/g, '"')
-    .trim();
+    .replace(/<li>/gi, "- ");
+  return decodeHtmlEntities(stripHtmlTags(text)).trim();
 }
 
 // ---- D&D Beyond: notes for spells / items / creatures the vault lacks ----
@@ -12181,11 +12209,16 @@ function fetchDdbConfig() {
 
 const DDB_NAMED_ENTITIES = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ", minus: "−", ndash: "–", mdash: "—", rsquo: "’", lsquo: "‘", rdquo: "”", ldquo: "“", hellip: "…", times: "×", frac12: "½", frac14: "¼", frac34: "¾", deg: "°", bull: "•", shy: "", zwj: "", zwnj: "" };
 const DDB_ENTITY_MARKS = { acute: "́", grave: "̀", circ: "̂", uml: "̈", tilde: "̃", caron: "̌", ring: "̊", cedil: "̧" };
+// One pass; "&lt;" / "&gt;" (also as &#60; / &#62;) stay encoded, so
+// decoded text can never turn into a tag in the note (Obsidian shows them
+// as < and >).
 function ddbDecodeEntities(s) {
   return String(s == null ? "" : s).replace(/&(#x[0-9a-f]+|#\d+|[a-z][a-z0-9]*);/gi, (m, e) => {
+    if (/^(lt|gt)$/i.test(e)) return m;
     if (e[0] === "#") {
       const cp = e[1] === "x" || e[1] === "X" ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10);
-      return isNaN(cp) ? m : String.fromCodePoint(cp);
+      if (isNaN(cp) || cp === 60 || cp === 62 || cp > 0x10ffff) return m;
+      return String.fromCodePoint(cp);
     }
     if (DDB_NAMED_ENTITIES[e] != null) return DDB_NAMED_ENTITIES[e];
     if (DDB_NAMED_ENTITIES[e.toLowerCase()] != null) return DDB_NAMED_ENTITIES[e.toLowerCase()];
@@ -12209,7 +12242,7 @@ function ddbInlineMarkdown(html) {
   s = s.replace(/<(strong|b|em|i)(?:\s[^>]*)?>\s*<\/\1>/gi, "");
   s = s.replace(/<(?:strong|b)(?:\s[^>]*)?>/gi, "**").replace(/<\/(?:strong|b)>/gi, "**");
   s = s.replace(/<(?:em|i)(?:\s[^>]*)?>/gi, "_").replace(/<\/(?:em|i)>/gi, "_");
-  s = s.replace(/<br\s*\/?>/gi, " ").replace(/<[^>]+>/g, "");
+  s = stripHtmlTags(s.replace(/<br\s*\/?>/gi, " "));
   s = ddbDecodeEntities(s).replace(/ /g, " ").replace(/[ \t]+/g, " ");
   // "**Name.**_" style leftovers from <strong><em>..</em></strong> pairs
   // render fine; only empty marker pairs are dropped.
@@ -25498,7 +25531,7 @@ function atlasSpellDescription(text) {
     .replace(/!\[\[[^\]]*\]\]/g, "")
     .replace(/\[\[([^\]|]*)\|([^\]]*)\]\]/g, "$2")
     .replace(/\[\[([^\]#|]*#)?([^\]]*)\]\]/g, "$2")
-    .replace(/<[^>]+>/g, "")
+    .replace(/[\s\S]*/, (all) => stripHtmlTags(all))
     .replace(/\s*#Spell\s*$/i, "")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
@@ -26937,7 +26970,8 @@ module.exports = class Dnd2024CharacterSheetPlugin extends Plugin {
       this.dataFolderStyleEl.id = "dnd-sheet-hide-data-folder";
       document.head.appendChild(this.dataFolderStyleEl);
     }
-    const escaped = SHARED_FOLDER.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+    // a CSS string: the browser's own escaping when there is one
+    const escaped = typeof CSS !== "undefined" && CSS.escape ? CSS.escape(SHARED_FOLDER) : SHARED_FOLDER.replace(/[\\"\n\r]/g, (c) => (c === "\n" ? "\\a " : c === "\r" ? "\\d " : `\\${c}`));
     this.dataFolderStyleEl.textContent =
       `.nav-folder:has(> .nav-folder-title[data-path="${escaped}"]) { display: none !important; }`;
   }
