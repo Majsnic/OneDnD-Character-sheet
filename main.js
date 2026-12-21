@@ -22888,11 +22888,130 @@ function zipPathIsInside(app, path, root) {
   return !root || p.startsWith(`${root}/`);
 }
 const SAFE_IMAGE_EXT = /\.(png|jpe?g|gif|webp|bmp|avif)$/i;
-// Notes in a zip are ordinary Markdown; code that a plugin may run when the
-// note is shown (Dataview JS, JS Engine, Templater...) is pointed out before
-// importing, so a zip from someone else can't run code unnoticed.
-function zipNoteRunsCode(text) {
-  return /^\s*(```|~~~)\s*(dataviewjs|js-engine|javascript|js|run-js|templater)\b|`\$=|<%[\s\S]*?%>/im.test(String(text || ""));
+
+// ---- Imported notes: no code gets in except our own (an allowlist) ----
+// Practically every plugin that runs code from a note (Dataview JS, Meta
+// Bind, JS Engine, Templater, CustomJS...) does it through a code block or
+// inline code. So in a note from a zip, every code block and every piece of
+// inline code is turned into plain text (backticks to apostrophes, ~~~ cut
+// to ~~), EXCEPT what this plugin itself writes:
+//   - its own tracker blocks (hp-tracker, ...) - they run only the plugin's
+//     code and read nothing from the block as code;
+//   - the character template's Meta Bind tab buttons, matched by id and
+//     replaced by the template's own copy (whatever the zip's version said);
+//   - the template's inline `VIEW[{key}][text]` / `BUTTON[<tab ids>]`;
+//   - Obsidian's core `base` (Bases view) and `query` (search) blocks.
+// Properties (frontmatter) keep their text, with backticks turned into "ˋ"
+// (looks the same, no meaning in Markdown or YAML) and ~~~ cut to ~~ -
+// descriptions in them are shown as Markdown on the sheet.
+let importAllowlistCache = null;
+function importAllowlist() {
+  if (importAllowlistCache) return importAllowlistCache;
+  const langs = new Set([
+    "actions-tracker", "background-tracker", "character-tracker", "conditions-tracker", "creatures-tracker", "defenses-tracker",
+    "features-tracker", "hp-tracker", "initiative-tracker", "inventory-tracker", "mobile-nav-tracker", "notes-tracker",
+    "overview-tracker", "profbonus-tracker", "saves-tracker", "senses-tracker", "skills-tracker", "speed-tracker",
+    "spells-tracker", "stat-tracker", "training-tracker",
+    // Obsidian's own core blocks: a Bases view and an embedded search -
+    // they show notes, they don't run code
+    "base", "query",
+  ]);
+  if (typeof COMPACT_CARD_BLOCK === "string") langs.add(COMPACT_CARD_BLOCK);
+  // the template's buttons, by id, as plain lines (quote markers removed)
+  const buttons = new Map();
+  const lines = DEFAULT_CHARACTER_BODY_LINES.map((l) => l.replace(/^(\s*>\s?)*/, ""));
+  for (let i = 0; i < lines.length; i++) {
+    if (!/^```meta-bind-button\s*$/.test(lines[i])) continue;
+    let j = i + 1;
+    while (j < lines.length && !/^```\s*$/.test(lines[j])) j++;
+    const inner = lines.slice(i + 1, j);
+    const id = (inner.map((l) => /^id:\s*"?([\w-]+)"?\s*$/.exec(l)).find(Boolean) || [])[1];
+    if (id) buttons.set(id, inner);
+    i = j;
+  }
+  importAllowlistCache = { langs, buttons };
+  return importAllowlistCache;
+}
+function importInlineCodeAllowed(code, buttons) {
+  if (/^VIEW\[\{[\w.-]+\}\]\[text\]$/.test(code)) return true;
+  const m = /^BUTTON\[([\w\s,-]+)\]$/.exec(code);
+  return !!(m && m[1].split(",").map((x) => x.trim()).every((id) => buttons.has(id)));
+}
+function neutralizeCodeText(t) {
+  return String(t).replace(/`/g, "'").replace(/~{3,}/g, "~~");
+}
+// Returns { text, removed: n } - n = code blocks / inline code turned into text.
+function sanitizeImportedNote(text) {
+  const { langs, buttons } = importAllowlist();
+  const src = String(text == null ? "" : text).replace(/\r\n?/g, "\n");
+  let removed = 0;
+  // properties
+  let fm = "";
+  let body = src;
+  const fmMatch = /^---\n([\s\S]*?)\n---(\n|$)/.exec(src);
+  if (fmMatch) {
+    const raw = fmMatch[1];
+    const clean = raw.replace(/`/g, "ˋ").replace(/~{3,}/g, "~~");
+    if (clean !== raw) removed++;
+    fm = `---\n${clean}\n---${fmMatch[2]}`;
+    body = src.slice(fmMatch[0].length);
+  }
+  const lines = body.split("\n");
+  const out = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const open = /^((?:[ \t]*>[ \t]?)*[ \t]*)(`{3,}|~{3,})(.*)$/.exec(line);
+    if (open) {
+      const prefix = open[1];
+      const fence = open[2];
+      const lang = (open[3].trim().split(/\s+/)[0] || "").toLowerCase();
+      // the block runs to a closing fence of the same kind (or the end)
+      let j = i + 1;
+      const closeRe = new RegExp(`^(?:[ \\t]*>[ \\t]?)*[ \\t]*${fence[0] === "`" ? "`" : "~"}{${fence.length},}\\s*$`);
+      while (j < lines.length && !closeRe.test(lines[j])) j++;
+      const inner = lines.slice(i + 1, j);
+      const closed = j < lines.length;
+      if (fence[0] === "`" && langs.has(lang) && closed) {
+        out.push(line, ...inner, lines[j]);
+      } else if (fence[0] === "`" && lang === "meta-bind-button" && closed) {
+        const plain = inner.map((l) => l.replace(/^(?:[ \t]*>[ \t]?)*/, ""));
+        const id = (plain.map((l) => /^id:\s*"?([\w-]+)"?\s*$/.exec(l)).find(Boolean) || [])[1];
+        const tpl = id && buttons.get(id);
+        if (tpl) {
+          // the template's own button, in this note's quote depth
+          out.push(`${prefix}\`\`\`meta-bind-button`, ...tpl.map((l) => `${prefix}${l}`), `${prefix}\`\`\``);
+          if (tpl.join("\n") !== plain.join("\n")) removed++;
+        } else {
+          removed++;
+          out.push(neutralizeCodeText(line), ...inner.map(neutralizeCodeText), ...(closed ? [neutralizeCodeText(lines[j])] : []));
+        }
+      } else {
+        removed++;
+        out.push(neutralizeCodeText(line), ...inner.map(neutralizeCodeText), ...(closed ? [neutralizeCodeText(lines[j])] : []));
+      }
+      i = closed ? j : lines.length;
+      continue;
+    }
+    // inline code outside blocks: only the template's own spans stay
+    let changed = false;
+    const kept = [];
+    let l2 = line.replace(/(`+)([^`]*?)\1(?!`)/g, (all, ticks, code) => {
+      if (ticks.length === 1 && importInlineCodeAllowed(code, buttons)) {
+        kept.push(all);
+        return `\u0000${kept.length - 1}\u0000`;
+      }
+      changed = true;
+      return all;
+    });
+    if (/`/.test(l2) || /~{3,}/.test(l2)) {
+      changed = true;
+      l2 = neutralizeCodeText(l2);
+    }
+    l2 = l2.replace(/\u0000(\d+)\u0000/g, (m, n) => kept[Number(n)]);
+    if (changed) removed++;
+    out.push(l2);
+  }
+  return { text: fm + out.join("\n"), removed };
 }
 
 async function planCharacterImport(app, settings, entries) {
@@ -22952,18 +23071,20 @@ async function planCharacterImport(app, settings, entries) {
   }
   // the data folder id from the zip is used only when it looks like one
   if (mf.dataId != null && !/^[a-z0-9]{4,16}$/i.test(String(mf.dataId))) mf.dataId = "";
-  // notes that would run code when shown
-  const runs = [];
-  const note = (zip, label) => {
+  // code in the notes (other than this plugin's own) is imported as text
+  const neutralized = [];
+  const check = (zip, label) => {
     const raw = entries.get(zip);
-    if (raw && zipNoteRunsCode(new TextDecoder().decode(raw))) runs.push(label);
+    if (!raw) return;
+    const r = sanitizeImportedNote(new TextDecoder().decode(raw));
+    if (r.removed) neutralized.push(label);
   };
-  note(mf.main.zip, mainName.replace(/\.md$/i, ""));
-  for (const d of plan.dataFiles) note(d.zip, d.file.replace(/\.md$/i, ""));
-  for (const n of [...plan.items, ...plan.spells]) if (n.status === "create") note(n.zip, n.name);
-  if (runs.length) {
+  check(mf.main.zip, mainName.replace(/\.md$/i, ""));
+  for (const d of plan.dataFiles) check(d.zip, d.file.replace(/\.md$/i, ""));
+  for (const n of [...plan.items, ...plan.spells]) if (n.status === "create") check(n.zip, n.name);
+  if (neutralized.length) {
     plan.warnings.push(
-      `Careful: ${runs.length === 1 ? "this note contains" : "these notes contain"} code that a plugin may run when the note is opened (Dataview JS, Templater, ...): ${runs.slice(0, 8).join(", ")}${runs.length > 8 ? ", ..." : ""}. Only import a zip from someone you trust.`
+      `For safety, code in ${neutralized.length === 1 ? "this note" : "these notes"} will be imported as plain text (code blocks and inline code that another plugin could run; the sheet's own blocks and buttons are kept): ${neutralized.slice(0, 8).join(", ")}${neutralized.length > 8 ? ", ..." : ""}.`
     );
   }
   return plan;
@@ -22989,7 +23110,7 @@ async function runCharacterImport(app, plan, entries, settings) {
       const path = uniqueVaultPath(app, `${n.target}.md`);
       if (!zipPathIsInside(app, path, kind === "items" ? plan.itemFolder : plan.spellFolder)) continue;
       await ensureVaultFolder(app, path.split("/").slice(0, -1).join("/"));
-      await app.vault.create(path, dec.decode(entries.get(n.zip)));
+      await app.vault.create(path, sanitizeImportedNote(dec.decode(entries.get(n.zip))).text);
       linkMap.set(n.originalPath, path.replace(/\.md$/, ""));
       res.created[kind]++;
     }
@@ -23042,7 +23163,7 @@ async function runCharacterImport(app, plan, entries, settings) {
   }
   await ensureVaultFolder(app, `${SHARED_FOLDER}/${id}`);
   for (const d of plan.dataFiles) {
-    let text = dec.decode(entries.get(d.zip));
+    let text = sanitizeImportedNote(dec.decode(entries.get(d.zip))).text;
     if (/^(Inventory|Spells)\.md$/i.test(d.file)) text = rewriteWikilinks(text, resolver);
     const dataPath = `${SHARED_FOLDER}/${id}/${d.file}`;
     if (!zipPathIsInside(app, dataPath, `${SHARED_FOLDER}/${id}`)) continue;
@@ -23052,7 +23173,7 @@ async function runCharacterImport(app, plan, entries, settings) {
   // the character's note last, pointing at its data folder
   if (!zipPathIsInside(app, plan.mainPath, plan.charFolder)) throw new Error("The character note's name in this zip isn't a safe path.");
   await ensureVaultFolder(app, plan.mainPath.split("/").slice(0, -1).join("/"));
-  let mainText = setFrontmatterKey(dec.decode(entries.get(plan.mf.main.zip)), "data_id", id);
+  let mainText = setFrontmatterKey(sanitizeImportedNote(dec.decode(entries.get(plan.mf.main.zip))).text, "data_id", id);
   // The portrait was saved somewhere new in this vault: point the sheet at it.
   if (coverPath) mainText = setFrontmatterKey(mainText, "cover", JSON.stringify(coverPath));
   const mainFile = await app.vault.create(plan.mainPath, mainText);
