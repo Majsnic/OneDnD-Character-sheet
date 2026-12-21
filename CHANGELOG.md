@@ -2,6 +2,16 @@
 
 All notable changes to One DnD Character Sheet. Newest first.
 
+## 1.13.1 – 2026-12-21
+
+A security update. Please update, especially if you import characters from zips other people share, or import from D&D Beyond.
+
+### Security
+- **Character zip import can no longer write outside its folders** (path traversal, reported privately by [@jtcarrasco](https://github.com/jtcarrasco)). File names, folders and the data folder id from a zip are cleaned: no `..`, no folders where a single name belongs, never the vault's `.obsidian` folder. Only notes and pictures are written, and every path is checked to stay inside its folder before anything is written.
+- **Imported notes can't bring in code.** Every code block and piece of inline code in a zip's notes (character note, data notes, items, spells) comes in as plain text. That covers Dataview JS, Meta Bind JS, JS Engine, Templater and any other plugin. Only the sheet's own blocks stay: its trackers, its tab buttons (always replaced by the plugin's own copy), its inline fields, and Obsidian's core Bases / search blocks. The import window says which notes had code turned into text. A character exported from this plugin imports unchanged.
+- **D&D Beyond text can no longer create code blocks** in notes or on the sheet (reported by [@jtcarrasco](https://github.com/jtcarrasco)). Backticks in descriptions, traits, notes and names become apostrophes and runs of `~~~` are cut to `~~`, so homebrew text can't run as Dataview JS, Meta Bind JS or similar.
+- **Safer handling of HTML from D&D Beyond and of spell text sent to Atlas** (GitHub code scanning). Tags are removed until none are left, entities are decoded in one pass, and `<` / `>` stay encoded, so text can't turn into a tag in a note. Party names are written as properly escaped YAML, and the hidden data folder's CSS rule uses the browser's own escaping.
+
 ## 1.13.0 – 2026-12-16
 ### Added
 - **Import from D&D Beyond writes notes for what your vault doesn't have.** Spells, items and companion creatures with no note in the vault are listed before the import (one checkbox per group: spells, magic items, weapons/armor/gear, creatures), and a note is written for each, filled in from D&D Beyond, then linked on the sheet:
