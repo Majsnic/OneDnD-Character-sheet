@@ -12133,7 +12133,7 @@ function ddbStripHtml(html) {
     .replace(/<\/p>/gi, "\n\n")
     .replace(/<\/li>/gi, "\n")
     .replace(/<li>/gi, "- ");
-  return decodeHtmlEntities(stripHtmlTags(text)).trim();
+  return neutralizeMarkdownCode(decodeHtmlEntities(stripHtmlTags(text)).trim());
 }
 
 // ---- D&D Beyond: notes for spells / items / creatures the vault lacks ----
@@ -12246,7 +12246,7 @@ function ddbInlineMarkdown(html) {
   s = ddbDecodeEntities(s).replace(/ /g, " ").replace(/[ \t]+/g, " ");
   // "**Name.**_" style leftovers from <strong><em>..</em></strong> pairs
   // render fine; only empty marker pairs are dropped.
-  return s.replace(/\*\*\*\*|__/g, "").trim();
+  return neutralizeMarkdownCode(s.replace(/\*\*\*\*|__/g, "").trim());
 }
 
 function ddbTableToMarkdown(tableHtml) {
@@ -12280,7 +12280,7 @@ function ddbHtmlToMarkdown(html) {
     .split("\n")
     .map((l) => (/^\| /.test(l) ? l : l.startsWith("- ") ? l : /<[^>]+>|&[a-z#0-9]+;/i.test(l) ? ddbInlineMarkdown(l) : l.replace(/ /g, " ").trim()))
     .join("\n");
-  return s.replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim();
+  return neutralizeMarkdownCode(s.replace(/[ \t]+\n/g, "\n").replace(/\n{3,}/g, "\n\n").trim());
 }
 
 // The HTML of every <div class="stat-block"> in a description (nested divs
@@ -12447,7 +12447,18 @@ function ddbNoteTags(def) {
 }
 // A note name from a D&D Beyond name: "Enlarge/Reduce" -> "Enlarge-Reduce".
 function ddbFileName(name) {
-  return String(name || "").replace(/[\\/]+/g, "-").replace(/[:*?"<>|#^[\]]/g, "").replace(/\s+/g, " ").trim();
+  return String(name || "").replace(/[\\/]+/g, "-").replace(/[:*?"<>|#^[\]`$]/g, "").replace(/[\u0000-\u001f\u007f]/g, "").replace(/\s+/g, " ").replace(/^[\s.]+/, "").trim();
+}
+
+// D&D Beyond text is written by anyone (homebrew). In a note it must stay
+// text: a backtick could open inline code (`$= ...` runs as Dataview JS) and
+// ``` / ~~~ a code block (dataviewjs, js-engine...), which plugins may run
+// when the note or the sheet shows it. Backticks are escaped (\`, shown as
+// `), and so is a ~~~ fence at the start of a line.
+function neutralizeMarkdownCode(text) {
+  return String(text == null ? "" : text)
+    .replace(/\\?`/g, "\\`")
+    .replace(/^(\s*)(~{3,})/gm, (m, sp, t) => `${sp}\\${t}`);
 }
 
 function ddbPlural(n, unit) {
@@ -12636,7 +12647,7 @@ function buildDdbItemNote(def, cfg) {
   if (magic && d.canAttune) subtitle += d.attunementDescription ? ` (requires attunement ${d.attunementDescription})` : " (requires attunement)";
   const body = ddbHtmlToMarkdown(d.description || d.snippet || "");
   const tail = !magic && (cost || Number(d.weight)) ? `\n\n${cost ? `Cost ${cost}` : "No cost listed"}, ${Number(d.weight) ? `weight ${Number(d.weight)} lb.` : "negligible weight."}` : "";
-  return `---\n${fm.join("\n")}\n---\n\n###### ${ddbDecodeEntities(d.name || "Item")}\n_${subtitle}_\n___\n\n${body}${tail}\n`;
+  return `---\n${fm.join("\n")}\n---\n\n###### ${neutralizeMarkdownCode(ddbDecodeEntities(d.name || "Item"))}\n_${subtitle}_\n___\n\n${body}${tail}\n`;
 }
 
 // A companion creature (char.creatures[].definition) -> the data object
@@ -22844,6 +22855,46 @@ function libraryNoteIndex(app, folder) {
   return idx;
 }
 
+// ---- Paths from an imported zip are untrusted ----
+// Everything the zip's manifest names (file names, folders, the data folder
+// id) is cleaned before it becomes a vault path: no "..", no "." segments,
+// no slashes where a single name is expected, nothing reserved on Windows,
+// never inside the vault's config folder (.obsidian). Otherwise a crafted
+// zip could write outside its folder - even outside the vault, since
+// Obsidian writes through the file system.
+function safeZipName(name, fallback) {
+  let s = String(name == null ? "" : name)
+    .replace(/[\u0000-\u001f\u007f]/g, "")
+    .replace(/[\\/:*?"<>|]/g, "")
+    .replace(/^[\s.]+|[\s.]+$/g, "")
+    .trim();
+  if (/^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(s)) s = `_${s}`;
+  return s || fallback || "";
+}
+function safeZipFolder(folder) {
+  return String(folder == null ? "" : folder)
+    .split(/[\\/]+/)
+    .map((seg) => safeZipName(seg))
+    .filter((seg) => seg && seg !== "." && seg !== "..")
+    .join("/");
+}
+// true when `path` is a plain vault path inside `root` (or anywhere in the
+// vault when root is ""), and not in the config folder
+function zipPathIsInside(app, path, root) {
+  const p = String(path || "");
+  if (!p || /(^|\/)\.\.?(\/|$)/.test(p) || /^[\\/]|^[a-z]:/i.test(p) || p.includes("\\")) return false;
+  const configDir = String((app && app.vault && app.vault.configDir) || ".obsidian");
+  if (p === configDir || p.startsWith(`${configDir}/`)) return false;
+  return !root || p.startsWith(`${root}/`);
+}
+const SAFE_IMAGE_EXT = /\.(png|jpe?g|gif|webp|bmp|avif)$/i;
+// Notes in a zip are ordinary Markdown; code that a plugin may run when the
+// note is shown (Dataview JS, JS Engine, Templater...) is pointed out before
+// importing, so a zip from someone else can't run code unnoticed.
+function zipNoteRunsCode(text) {
+  return /^\s*(```|~~~)\s*(dataviewjs|js-engine|javascript|js|run-js|templater)\b|`\$=|<%[\s\S]*?%>/im.test(String(text || ""));
+}
+
 async function planCharacterImport(app, settings, entries) {
   const raw = entries.get("manifest.json");
   if (!raw) throw new Error("This zip has no manifest.json - it wasn't made by this plugin's Export.");
@@ -22854,10 +22905,16 @@ async function planCharacterImport(app, settings, entries) {
   if (!entries.has(mf.main && mf.main.zip)) throw new Error("The character note is missing from this zip.");
   const clean = (p) => String(p || "").replace(/^\/+|\/+$/g, "");
   const plan = { mf, charFolder: clean(settings.newCharacterFolder), itemFolder: clean(settings.itemLibraryFolder), spellFolder: clean(settings.spellLibraryFolder), items: [], spells: [], images: [], warnings: [] };
-  const mainName = String(mf.main.file || `${mf.name}.md`).replace(/[\\/:*?"<>|]/g, "");
+  let mainName = safeZipName(mf.main.file || `${mf.name}.md`, "Character.md");
+  if (!/\.md$/i.test(mainName)) mainName += ".md";
   plan.mainPath = uniqueVaultPath(app, `${plan.charFolder ? `${plan.charFolder}/` : ""}${mainName}`);
   plan.renamedMain = plan.mainPath !== `${plan.charFolder ? `${plan.charFolder}/` : ""}${mainName}`;
-  plan.dataFiles = (mf.data || []).filter((d) => entries.has(d.zip));
+  // data files: a plain note name each, written inside the character's
+  // data folder only
+  plan.dataFiles = (mf.data || [])
+    .filter((d) => d && entries.has(d.zip))
+    .map((d) => ({ ...d, file: safeZipName(d.file) }))
+    .filter((d) => /\.md$/i.test(d.file));
   const planNotes = (list, folder, label) => {
     const out = [];
     const idx = folder ? libraryNoteIndex(app, folder) : null;
@@ -22866,17 +22923,48 @@ async function planCharacterImport(app, settings, entries) {
       if (!folder) { out.push({ ...n, status: "skip" }); continue; }
       const hit = idx.get(String(n.name).toLowerCase());
       if (hit) out.push({ ...n, status: "reuse", target: hit.path.replace(/\.md$/, "") });
-      else out.push({ ...n, status: "create", target: `${folder}/${n.folder ? `${n.folder}/` : ""}${n.name}` });
+      else {
+        const sub = safeZipFolder(n.folder);
+        const name = safeZipName(n.name);
+        const target = `${folder}/${sub ? `${sub}/` : ""}${name}`;
+        if (!name || !zipPathIsInside(app, `${target}.md`, folder)) {
+          plan.warnings.push(`Skipped "${String(n.name || "").slice(0, 60)}": its name or folder in the zip isn't a safe path.`);
+          continue;
+        }
+        out.push({ ...n, status: "create", target });
+      }
     }
     if (!folder && out.length) plan.warnings.push(`Set the ${label} in this plugin's settings to import the ${out.length} ${label === "Item library folder" ? "item" : "spell"} note(s) - they will be skipped for now.`);
     return out;
   };
   plan.items = planNotes(mf.items, plan.itemFolder, "Item library folder");
   plan.spells = planNotes(mf.spells, plan.spellFolder, "Spell library folder");
-  for (const img of mf.images || []) {
-    if (!entries.has(img.zip)) continue;
+  for (const raw of mf.images || []) {
+    if (!raw || !entries.has(raw.zip)) continue;
+    // a plain picture file name only - no folders, no other file types
+    const img = { ...raw, file: safeZipName(raw.file) };
+    if (!SAFE_IMAGE_EXT.test(img.file)) {
+      plan.warnings.push(`Skipped the picture "${String(raw.file || "").slice(0, 60)}": not a picture file name.`);
+      continue;
+    }
     const existing = app.vault.getFiles().find((f) => f.name === img.file);
     plan.images.push({ ...img, status: existing ? "reuse" : "create" });
+  }
+  // the data folder id from the zip is used only when it looks like one
+  if (mf.dataId != null && !/^[a-z0-9]{4,16}$/i.test(String(mf.dataId))) mf.dataId = "";
+  // notes that would run code when shown
+  const runs = [];
+  const note = (zip, label) => {
+    const raw = entries.get(zip);
+    if (raw && zipNoteRunsCode(new TextDecoder().decode(raw))) runs.push(label);
+  };
+  note(mf.main.zip, mainName.replace(/\.md$/i, ""));
+  for (const d of plan.dataFiles) note(d.zip, d.file.replace(/\.md$/i, ""));
+  for (const n of [...plan.items, ...plan.spells]) if (n.status === "create") note(n.zip, n.name);
+  if (runs.length) {
+    plan.warnings.push(
+      `Careful: ${runs.length === 1 ? "this note contains" : "these notes contain"} code that a plugin may run when the note is opened (Dataview JS, Templater, ...): ${runs.slice(0, 8).join(", ")}${runs.length > 8 ? ", ..." : ""}. Only import a zip from someone you trust.`
+    );
   }
   return plan;
 }
@@ -22899,6 +22987,7 @@ async function runCharacterImport(app, plan, entries, settings) {
       if (n.status === "skip") { res.skipped[kind]++; continue; }
       if (n.status === "reuse") { res.reused[kind]++; linkMap.set(n.originalPath, n.target); continue; }
       const path = uniqueVaultPath(app, `${n.target}.md`);
+      if (!zipPathIsInside(app, path, kind === "items" ? plan.itemFolder : plan.spellFolder)) continue;
       await ensureVaultFolder(app, path.split("/").slice(0, -1).join("/"));
       await app.vault.create(path, dec.decode(entries.get(n.zip)));
       linkMap.set(n.originalPath, path.replace(/\.md$/, ""));
@@ -22921,6 +23010,7 @@ async function runCharacterImport(app, plan, entries, settings) {
     try {
       if (typeof app.fileManager.getAvailablePathForAttachment === "function") path = await app.fileManager.getAvailablePathForAttachment(img.file, plan.mainPath);
     } catch (e) { path = img.file; }
+    if (!zipPathIsInside(app, path, "") || !SAFE_IMAGE_EXT.test(path)) continue;
     await ensureVaultFolder(app, path.split("/").slice(0, -1).join("/"));
     const bytes = entries.get(img.zip);
     await app.vault.createBinary(path, bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
@@ -22947,17 +23037,20 @@ async function runCharacterImport(app, plan, entries, settings) {
   };
   // the character's data folder (its own id unless that's already taken here)
   let id = String((plan.mf.dataId || "")).trim();
-  if (!id || app.vault.getAbstractFileByPath(`${SHARED_FOLDER}/${id}`)) {
+  if (!/^[a-z0-9]{4,16}$/i.test(id) || app.vault.getAbstractFileByPath(`${SHARED_FOLDER}/${id}`)) {
     do { id = generateDataFolderId(); } while (app.vault.getAbstractFileByPath(`${SHARED_FOLDER}/${id}`));
   }
   await ensureVaultFolder(app, `${SHARED_FOLDER}/${id}`);
   for (const d of plan.dataFiles) {
     let text = dec.decode(entries.get(d.zip));
     if (/^(Inventory|Spells)\.md$/i.test(d.file)) text = rewriteWikilinks(text, resolver);
-    await app.vault.create(`${SHARED_FOLDER}/${id}/${d.file}`, text);
+    const dataPath = `${SHARED_FOLDER}/${id}/${d.file}`;
+    if (!zipPathIsInside(app, dataPath, `${SHARED_FOLDER}/${id}`)) continue;
+    await app.vault.create(dataPath, text);
     res.created.data++;
   }
   // the character's note last, pointing at its data folder
+  if (!zipPathIsInside(app, plan.mainPath, plan.charFolder)) throw new Error("The character note's name in this zip isn't a safe path.");
   await ensureVaultFolder(app, plan.mainPath.split("/").slice(0, -1).join("/"));
   let mainText = setFrontmatterKey(dec.decode(entries.get(plan.mf.main.zip)), "data_id", id);
   // The portrait was saved somewhere new in this vault: point the sheet at it.
@@ -30398,7 +30491,7 @@ tags:
       if (!def || !def.name || seenFeatureNames.has(def.name)) continue;
       seenFeatureNames.add(def.name);
       featureDraft.push({
-        name: def.name,
+        name: String(def.name).replace(/`/g, ""),
         description: ddbStripHtml(def.description || ""),
         max: 0,
         used: 0,
@@ -30412,7 +30505,7 @@ tags:
       if (!def || !def.name || seenFeatureNames.has(def.name)) continue;
       seenFeatureNames.add(def.name);
       featureDraft.push({
-        name: def.name,
+        name: String(def.name).replace(/`/g, ""),
         description: ddbStripHtml(def.description || ""),
         max: 0,
         used: 0,
@@ -30438,7 +30531,7 @@ tags:
       const match = noteIndex.find("spell", def.name);
       if (match) {
         if (!matchedSpellNames.includes(match.basename)) matchedSpellNames.push(match.basename);
-      } else unmatchedSpells.push(`${def.name} (Level ${def.level != null ? def.level : 0}${sp.prepared ? ", prepared" : ""})`);
+      } else unmatchedSpells.push(`${String(def.name).replace(/`/g, "")} (Level ${def.level != null ? def.level : 0}${sp.prepared ? ", prepared" : ""})`);
     }
 
     // Inventory: try to link each item to an existing #Item note by exact
