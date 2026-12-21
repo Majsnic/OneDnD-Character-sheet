@@ -12452,13 +12452,13 @@ function ddbFileName(name) {
 
 // D&D Beyond text is written by anyone (homebrew). In a note it must stay
 // text: a backtick could open inline code (`$= ...` runs as Dataview JS) and
-// ``` / ~~~ a code block (dataviewjs, js-engine...), which plugins may run
-// when the note or the sheet shows it. Backticks are escaped (\`, shown as
-// `), and so is a ~~~ fence at the start of a line.
+// ``` / ~~~ a code block (dataviewjs, Meta Bind JS...), which plugins may
+// run when the note or the sheet shows it. Backticks become apostrophes and
+// runs of three or more tildes are cut to two (as suggested in the private
+// report by jtcarrasco): a backslash escape would break YAML frontmatter and
+// statblock YAML, where this text also lands.
 function neutralizeMarkdownCode(text) {
-  return String(text == null ? "" : text)
-    .replace(/\\?`/g, "\\`")
-    .replace(/^(\s*)(~{3,})/gm, (m, sp, t) => `${sp}\\${t}`);
+  return String(text == null ? "" : text).replace(/`/g, "'").replace(/~{3,}/g, "~~");
 }
 
 function ddbPlural(n, unit) {
