@@ -2,7 +2,12 @@
 
 All notable changes to One DnD Character Sheet. Newest first.
 
-## Unreleased
+## 1.15.0 – 2026-12-28
+
+### Changed
+- **The homebrew feat form is English-only.** It no longer asks for a Czech name, prerequisite, ability score increase or description (reported on Discord). The note it creates is a plain English feat note.
+  - New feats go into English category folders (*General Feats*, *Fighting Style Feats*, *Epic Boons*, *Origin Feats*). A feat library that already has the older bilingual folders keeps using them, and existing bilingual feat notes still work.
+  - Settings hints and placeholders that showed Czech folder names now use English examples.
 
 ### Fixed
 - **Official character sheet PDF export works on iPhone and iPad** ([#13](https://github.com/Majsnic/OneDnD-Character-sheet/issues/13), reported by @camro234). It failed with "Can't find variable: Buffer" because it used a desktop-only function; it now builds the PDF the same way the Deloaf export does. The PDF made on desktop is byte for byte the same as before.

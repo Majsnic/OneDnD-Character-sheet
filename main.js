@@ -480,18 +480,19 @@ const ITEM_CATEGORIES_NEEDING_BASE_NAME = ["Weapon", "Armor", "Shield"];
 const MONSTER_SIZES = ["Tiny", "Small", "Medium", "Large", "Huge", "Gargantuan"];
 const MONSTER_TYPES = ["Aberration","Beast","Celestial","Construct","Dragon","Elemental","Fey","Fiend","Giant","Humanoid","Monstrosity","Ooze","Plant","Undead"];
 const MONSTER_SAVE_ABILITIES = ["Str", "Dex", "Con", "Int", "Wis", "Cha"];
-// Feat categories, matching the Rysy (Feats) library's own four subfolders
-// exactly (see buildHomebrewFeatNote/createHomebrewFeatNote) - each maps to
-// a Czech/English "**Typ:**" label pair and a subfolder under
-// settings.featLibraryFolder. Keyed here by the plain English category name
+// Feat categories (see buildHomebrewFeatNote/createHomebrewFeatNote) - each
+// maps to an English "**Type:**" label and a subfolder under
+// settings.featLibraryFolder. legacyFolder is the bilingual folder name
+// older vaults use; a library that already has it keeps getting new notes
+// there, everyone else gets the English folder. Keyed here by the plain English category name
 // getAllFeatNotes already derives from a note's own "**Typ:**" line (see
 // that function's category detection), so a homebrew feat's category is
 // recognized identically to how it would be from any hand-written note.
 const FEAT_CATEGORIES = {
-  General: { folder: "Obecné rysy (General Feats)", labelCz: "Obecný rys", labelEn: "General Feat" },
-  "Fighting Style": { folder: "Bojové rysy (Fighting Style Feats)", labelCz: "Rys bojového stylu", labelEn: "Fighting Style Feat" },
-  "Epic Boon": { folder: "Epické dary (Epic Boons)", labelCz: "Epický dar", labelEn: "Epic Boon" },
-  Origin: { folder: "Počáteční rysy (Origin Feats)", labelCz: "Rys z počátku", labelEn: "Origin Feat" },
+  General: { folder: "General Feats", legacyFolder: "Obecné rysy (General Feats)", labelEn: "General Feat" },
+  "Fighting Style": { folder: "Fighting Style Feats", legacyFolder: "Bojové rysy (Fighting Style Feats)", labelEn: "Fighting Style Feat" },
+  "Epic Boon": { folder: "Epic Boons", legacyFolder: "Epické dary (Epic Boons)", labelEn: "Epic Boon" },
+  Origin: { folder: "Origin Feats", legacyFolder: "Počáteční rysy (Origin Feats)", labelEn: "Origin Feat" },
 };
 // Turns every optional `mechanic` object attached to a homebrew subclass
 // feature / race trait / standalone feature (see the Homebrew Content
@@ -21888,24 +21889,17 @@ function buildHomebrewFeatNote(data) {
   const cat = FEAT_CATEGORIES[data.category] || FEAT_CATEGORIES.General;
   const source = data.source || "Homebrew";
   const lines = ["---", "tags:", "  - Homebrew", `source: ${yamlQuote(source)}`, "---", ""];
-  lines.push(`# ${data.nameCz} (${data.nameEn})`, "");
-  lines.push(`**Typ:** ${cat.labelCz} *(${cat.labelEn})*`);
-  if (data.prereqCz) lines.push(`**Předpoklad:** ${data.prereqCz}`);
-  lines.push(`**Opakovatelný:** ${data.repeatable ? "Ano" : "Ne"}`);
-  if (data.asiCz) lines.push(`**Zvýšení vlastnosti:** ${data.asiCz}`);
+  lines.push(`# ${data.name}`, "");
+  lines.push(`**Type:** ${cat.labelEn}`);
+  if (data.prereq) lines.push(`**Prerequisite:** ${data.prereq}`);
+  lines.push(`**Repeatable:** ${data.repeatable ? "Yes" : "No"}`);
+  if (data.asi) lines.push(`**Ability Score Increase:** ${data.asi}`);
   lines.push("");
-  lines.push(String(data.descriptionCz || "").trim());
+  lines.push(String(data.description || "").trim());
   lines.push("");
-  lines.push(`*Zdroj: ${source}*`);
+  lines.push(`*Source: ${source}*`);
   lines.push("");
   lines.push("#Feat");
-  lines.push("");
-  lines.push("---");
-  lines.push("## English");
-  lines.push("");
-  if (data.prereqEn) lines.push(`**Prerequisite:** ${data.prereqEn}`);
-  lines.push("");
-  lines.push(String(data.descriptionEn || "").trim());
   lines.push("");
   return lines.join("\n");
 }
@@ -21923,7 +21917,7 @@ function openHomebrewFeatWizard(onDone) {
   modal.createEl("p", {
     cls: "setting-item-description",
     text:
-      "Creates a real bilingual note in your vault, formatted and tagged exactly like every other feat in your " +
+      "Creates a real note in your vault, formatted and tagged like every other feat in your " +
       'library - the Level Up "Take a Feat instead" picker will offer it immediately, no reload needed.',
   });
 
@@ -21933,47 +21927,39 @@ function openHomebrewFeatWizard(onDone) {
     return r;
   };
 
-  const nameCzInput = row("Name (Czech)").createEl("input", { type: "text" });
-  nameCzInput.placeholder = "e.g. Arkánní Spiritualista";
-  const nameEnInput = row("Name (English)").createEl("input", { type: "text" });
-  nameEnInput.placeholder = "e.g. Arcane Spiritualist";
+  const nameInput = row("Name").createEl("input", { type: "text" });
+  nameInput.placeholder = "e.g. Arcane Spiritualist";
 
   const categorySelect = row("Category").createEl("select");
   for (const key of Object.keys(FEAT_CATEGORIES)) {
-    const opt = categorySelect.createEl("option", { text: `${FEAT_CATEGORIES[key].labelEn} (${FEAT_CATEGORIES[key].labelCz})` });
+    const opt = categorySelect.createEl("option", { text: FEAT_CATEGORIES[key].labelEn });
     opt.value = key;
   }
 
-  const prereqCzInput = row("Prerequisite (Czech, optional)").createEl("input", { type: "text" });
-  prereqCzInput.placeholder = "e.g. Úroveň 4+; Síla 13+ nebo Obratnost 13+";
-  const prereqEnInput = row("Prerequisite (English, optional)").createEl("input", { type: "text" });
-  prereqEnInput.placeholder = "e.g. Level 4+; Strength 13+ or Dexterity 13+";
+  const prereqInput = row("Prerequisite (optional)").createEl("input", { type: "text" });
+  prereqInput.placeholder = "e.g. Level 4+; Strength 13+ or Dexterity 13+";
 
   const repeatRow = row("Repeatable");
   const repeatCheckbox = repeatRow.createEl("input", { type: "checkbox" });
 
-  const asiRow = row("Ability Score Increase (Czech, optional)");
+  const asiRow = row("Ability Score Increase (optional)");
   const asiInput = asiRow.createEl("input", { type: "text" });
-  asiInput.placeholder = "e.g. +1 Inteligence, Moudrost nebo Charisma (max. 20)";
+  asiInput.placeholder = "e.g. +1 Intelligence, Wisdom or Charisma (max 20)";
   asiRow.createEl("span", {
     cls: "setting-item-description",
     text: "General Feats grant an ability score increase; Origin/Fighting Style/Epic Boon feats usually leave this blank.",
   });
 
-  const descCzBlock = modal.createEl("div", { cls: "feature-desc-block" });
-  descCzBlock.createEl("span", { cls: "action-modal-label", text: "Description (Czech)" });
-  const descCzInput = descCzBlock.createEl("textarea", { cls: "feature-desc-textarea" });
-
-  const descEnBlock = modal.createEl("div", { cls: "feature-desc-block" });
-  descEnBlock.createEl("span", { cls: "action-modal-label", text: "Description (English)" });
-  const descEnInput = descEnBlock.createEl("textarea", { cls: "feature-desc-textarea" });
+  const descBlock = modal.createEl("div", { cls: "feature-desc-block" });
+  descBlock.createEl("span", { cls: "action-modal-label", text: "Description" });
+  const descInput = descBlock.createEl("textarea", { cls: "feature-desc-textarea" });
 
   const sourceRow = row("Source (optional)");
   const sourceInput = sourceRow.createEl("input", { type: "text" });
   sourceInput.placeholder = "e.g. Grizelda's Guide to Ghost Hunting - blank saves as \"Homebrew\"";
   sourceRow.createEl("span", {
     cls: "setting-item-description",
-    text: "This note always gets a Homebrew tag and this Source as real frontmatter properties (filterable in Dataview/Bases), unlike your official Rysy (Feats) library entries - so you can tell them apart at a glance.",
+    text: "This note always gets a Homebrew tag and this Source as real frontmatter properties (filterable in Dataview/Bases), so you can tell homebrew feats from your official ones at a glance.",
   });
 
   const errorEl = modal.createEl("div", { cls: "homebrew-wizard-error" });
@@ -21982,22 +21968,18 @@ function openHomebrewFeatWizard(onDone) {
   const cancelBtn = btnRow.createEl("button", { text: "Cancel" });
   cancelBtn.onclick = () => overlay.remove();
   saveBtn.onclick = () => {
-    const nameCz = nameCzInput.value.trim();
-    const nameEn = nameEnInput.value.trim();
-    if (!nameCz || !nameEn) {
-      errorEl.setText("Please enter both a Czech and an English name.");
+    const name = nameInput.value.trim();
+    if (!name) {
+      errorEl.setText("Please enter a name.");
       return;
     }
     const data = {
-      nameCz,
-      nameEn,
+      name,
       category: categorySelect.value,
-      prereqCz: prereqCzInput.value.trim(),
-      prereqEn: prereqEnInput.value.trim(),
+      prereq: prereqInput.value.trim(),
       repeatable: repeatCheckbox.checked,
-      asiCz: asiInput.value.trim(),
-      descriptionCz: descCzInput.value,
-      descriptionEn: descEnInput.value,
+      asi: asiInput.value.trim(),
+      description: descInput.value,
       source: sourceInput.value.trim(),
     };
     overlay.remove();
@@ -22387,7 +22369,7 @@ function openHomebrewMonsterWizard(onDone) {
   const condImmuneInput = condImmuneRow.createEl("input", { type: "text" });
   condImmuneRow.createEl("span", {
     cls: "setting-item-description",
-    text: 'Plain text is fine, or paste real vault wikilinks (e.g. "[[Vystrašený (Frightened)|Frightened]]") to match how this vault\'s other bestiary notes cross-link conditions.',
+    text: 'Plain text is fine, or paste real vault wikilinks (e.g. "[[Frightened]]") to link the condition notes in your vault.',
   });
   const sensesRow = row("Senses");
   const sensesInput = sensesRow.createEl("input", { type: "text" });
@@ -24119,7 +24101,7 @@ class Dnd2024SettingTab extends PluginSettingTab {
       )
       .addText((text) => {
         text
-          .setPlaceholder("e.g. Dungeons & Dragons/06. Tradice, Frakce & Předměty/Předměty")
+          .setPlaceholder("e.g. Dungeons & Dragons/Items")
           .setValue(this.plugin.settings.itemLibraryFolder)
           .onChange(async (value) => {
             this.plugin.settings.itemLibraryFolder = value.replace(/\/+$/, "").trim();
@@ -24131,9 +24113,8 @@ class Dnd2024SettingTab extends PluginSettingTab {
       .setName("Feat library folder")
       .setDesc(
         'Where Homebrew Content > Feats\' "+ Create Homebrew Feat Note" wizard files new feat notes - point this ' +
-          "at the folder that directly CONTAINS the four category subfolders (Obecné rysy, Bojové rysy, Epické " +
-          'dary, Počáteční rysy) - each new feat lands in the right one automatically (e.g. "<this>/Obecné rysy ' +
-          '(General Feats)/Rys (Feat).md"), matching the official Rysy (Feats) library\'s own layout.'
+          "at your feats folder. Each new feat goes into a category subfolder inside it (General Feats, Fighting " +
+          'Style Feats, Epic Boons, Origin Feats), created when needed (e.g. "<this>/General Feats/My Feat.md").'
       )
       .addText((text) => {
         text
@@ -24149,12 +24130,11 @@ class Dnd2024SettingTab extends PluginSettingTab {
       .setName("Monster library folder")
       .setDesc(
         'Where Homebrew Content > Monsters\' "+ Create Homebrew Monster Note" wizard files new monster notes - ' +
-          "all homebrew monsters are filed flat into this one folder regardless of type, matching this vault's " +
-          "own \"Homebrew Příšery\"-style bestiary layout (no per-type subfolder)."
+          "all homebrew monsters go straight into this one folder, whatever their type (no per-type subfolders)."
       )
       .addText((text) => {
         text
-          .setPlaceholder("e.g. Dungeons & Dragons/04. Kniha příšer/Homebrew Příšery")
+          .setPlaceholder("e.g. Dungeons & Dragons/Bestiary/Homebrew Monsters")
           .setValue(this.plugin.settings.monsterLibraryFolder)
           .onChange(async (value) => {
             this.plugin.settings.monsterLibraryFolder = value.replace(/\/+$/, "").trim();
@@ -30357,7 +30337,8 @@ tags:
       return null;
     }
     const cat = FEAT_CATEGORIES[data.category] || FEAT_CATEGORIES.General;
-    const categoryFolder = `${libraryFolder}/${cat.folder}`;
+    const legacy = cat.legacyFolder && `${libraryFolder}/${cat.legacyFolder}`;
+    const categoryFolder = legacy && this.app.vault.getAbstractFileByPath(legacy) ? legacy : `${libraryFolder}/${cat.folder}`;
 
     let builtPath = "";
     for (const segment of categoryFolder.split("/").filter(Boolean)) {
@@ -30371,7 +30352,7 @@ tags:
       }
     }
 
-    const safeBaseName = `${data.nameCz} (${data.nameEn})`.replace(/[\\/:*?"<>|]/g, "").trim() || "Homebrew Feat";
+    const safeBaseName = String(data.name || "").replace(/[\\/:*?"<>|#^[\]]/g, "").trim() || "Homebrew Feat";
     let fileName = safeBaseName;
     let filePath = `${categoryFolder}/${fileName}.md`;
     let counter = 2;
