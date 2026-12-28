@@ -2,6 +2,11 @@
 
 All notable changes to One DnD Character Sheet. Newest first.
 
+## Unreleased
+
+### Fixed
+- **Official character sheet PDF export works on iPhone and iPad** ([#13](https://github.com/Majsnic/OneDnD-Character-sheet/issues/13), reported by @camro234). It failed with "Can't find variable: Buffer" because it used a desktop-only function; it now builds the PDF the same way the Deloaf export does. The PDF made on desktop is byte for byte the same as before.
+
 ## 1.14.0 – 2026-12-24
 
 ### Added

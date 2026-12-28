@@ -16840,7 +16840,7 @@ function pdfSafeFieldText(value) {
 }
 
 // Fills the embedded PDF template's named fields with real values and
-// returns the finished PDF as a Buffer, ready to write to the vault.
+// returns the finished PDF as a Uint8Array, ready to write to the vault.
 // fieldValues values are a string (text field), a boolean (checkbox
 // field), or - for a text field that needs a specific font size rather
 // than the template's default auto-fit (font size 0 in the AcroForm's
@@ -16852,9 +16852,10 @@ function pdfSafeFieldText(value) {
 // buildAttackOverflowRowsContent further down this file.
 //
 // How this works without a PDF library: the template is decoded as a
-// "binary string" (one JS char per raw byte, via Buffer's 'binary'/
-// latin1 encoding - safe as long as every char stays in the 0-255 range,
-// which pdfSafeFieldText above guarantees for anything inserted).
+// "binary string" (one JS char per raw byte, via atob - works on
+// mobile too, where there is no Buffer - safe as long as every char
+// stays in the 0-255 range, which pdfSafeFieldText above guarantees for
+// anything inserted).
 //
 // Text fields: each was reset to an explicit `/V ()` (empty value) right
 // next to its `/T (fieldname)` name during template prep (see
@@ -16892,7 +16893,8 @@ function pdfSafeFieldText(value) {
 // with "N 0 obj" somewhere in the body, which is true regardless of what
 // text is inside any field's value.
 function fillCharacterSheetPdfTemplate(base64Template, fieldValues, attackOverflowRows) {
-  const raw = Buffer.from(base64Template, "base64").toString("binary");
+  // atob, not Buffer: Buffer exists only on desktop (issue #13, iOS).
+  const raw = base64ToBinaryString(base64Template);
   const xrefIdx = raw.indexOf("\nxref\n");
   if (xrefIdx === -1) throw new Error("PDF template is missing its xref table.");
   let body = raw.slice(0, xrefIdx + 1);
@@ -17014,7 +17016,7 @@ function fillCharacterSheetPdfTemplate(base64Template, fieldValues, attackOverfl
   }
   const trailer = `trailer\n<< /Size ${maxObjNum + 1} /Root ${rootObjNum} 0 R >>\nstartxref\n${xrefStart}\n%%EOF`;
 
-  return Buffer.from(body + xref + trailer, "binary");
+  return binaryStringToBytes(body + xref + trailer);
 }
 
 // ---- Extra "shaded row" attacks, drawn as real page content ----
